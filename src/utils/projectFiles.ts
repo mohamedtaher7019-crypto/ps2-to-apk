@@ -336,11 +336,17 @@ Play! implements a built-in High-Level Emulation (HLE) BIOS. External copyrighte
 set -euo pipefail
 
 PLAY_DIR="third_party/Play-"
+PLAY_REPO_URL="https://github.com/jpd002/Play-.git"
+PLAY_PINNED_COMMIT="1f27232772e484bfb79364b751b84f41f4c87481"
 EXPECTED_SUBMODULE_COUNT=14
 
-if [ ! -e "$PLAY_DIR/.git" ]; then
+if [ ! -e "$PLAY_DIR/.git" ] || [ ! -d "$PLAY_DIR/Source/ui_android" ] || [ ! -d "$PLAY_DIR/deps/Framework" ]; then
+  if [ -e "$PLAY_DIR" ]; then
+    rm -rf "$PLAY_DIR"
+  fi
   mkdir -p third_party
-  git clone --recursive https://github.com/jpd002/Play-.git "$PLAY_DIR"
+  git clone --recursive "$PLAY_REPO_URL" "$PLAY_DIR"
+  git -C "$PLAY_DIR" checkout --detach "$PLAY_PINNED_COMMIT"
 fi
 
 git -C "$PLAY_DIR" submodule sync --recursive

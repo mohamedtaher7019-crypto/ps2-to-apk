@@ -3,19 +3,18 @@ set -euo pipefail
 
 # Ensure official Play! repository with all 14 recursive C++ submodules is present in third_party/Play-
 PLAY_DIR="third_party/Play-"
+PLAY_REPO_URL="https://github.com/jpd002/Play-.git"
+PLAY_PINNED_COMMIT="1f27232772e484bfb79364b751b84f41f4c87481"
 EXPECTED_SUBMODULE_COUNT=14
 
-if [ ! -e "$PLAY_DIR/.git" ]; then
-  if [ -d "$PLAY_DIR" ] && [ -z "$(ls -A "$PLAY_DIR")" ]; then
-    rmdir "$PLAY_DIR"
+if [ ! -e "$PLAY_DIR/.git" ] || [ ! -d "$PLAY_DIR/Source/ui_android" ] || [ ! -d "$PLAY_DIR/deps/Framework" ]; then
+  if [ -e "$PLAY_DIR" ]; then
+    echo "Notice: $PLAY_DIR is incomplete (missing .git, Source/ui_android, or deps/Framework). Re-cloning official Play! source..."
+    rm -rf "$PLAY_DIR"
   fi
-  if [ ! -d "$PLAY_DIR" ]; then
-    mkdir -p third_party
-    git clone --recursive https://github.com/jpd002/Play-.git "$PLAY_DIR"
-  else
-    echo "ERROR: $PLAY_DIR exists and is non-empty without a .git entry." >&2
-    exit 1
-  fi
+  mkdir -p third_party
+  git clone --recursive "$PLAY_REPO_URL" "$PLAY_DIR"
+  git -C "$PLAY_DIR" checkout --detach "$PLAY_PINNED_COMMIT"
 fi
 
 git -C "$PLAY_DIR" submodule sync --recursive

@@ -9,3 +9,4 @@ coverage/
 android-project/.gradle/
 android-project/**/build/
 android-project/local.properties
+android-project/third_party/Play-/
