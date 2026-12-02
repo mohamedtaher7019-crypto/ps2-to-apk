@@ -1,0 +1,3 @@
+[submodule "android-project/third_party/Play-"]
+	path = android-project/third_party/Play-
+	url = https://github.com/jpd002/Play-.git

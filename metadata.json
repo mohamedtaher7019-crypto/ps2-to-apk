@@ -1,0 +1,6 @@
+{
+  "name": "PS2 APK Builder",
+  "description": "Modular Android Studio architecture and Jetpack Compose builder interface for packaging legally owned PlayStation 2 ISO images into standalone Android applications with NDK ARM64/ARM32 support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
