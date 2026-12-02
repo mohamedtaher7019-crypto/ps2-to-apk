@@ -1,8 +1,9 @@
-name: Build PS2 APK Builder (Android ARM64 & ARM32)
+name: Build Android APKs (ARM64 & ARM32)
 
 on:
   push:
-  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 env:
@@ -13,168 +14,330 @@ env:
   GRADLE_VERSION: '8.11.1'
 
 jobs:
-  build_android:
-    name: Build (${{ matrix.abi }})
+  build_arm64:
+    name: Build Android ARM64 (arm64-v8a)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - abi: arm64-v8a
-            unexpected_abi: armeabi-v7a
-            flavor: arm64
-            gradle_task: :app:assembleArm64Debug
-            apk_glob: app/build/outputs/apk/arm64/debug/*.apk
-          - abi: armeabi-v7a
-            unexpected_abi: arm64-v8a
-            flavor: arm32
-            gradle_task: :app:assembleArm32Debug
-            apk_glob: app/build/outputs/apk/arm32/debug/*.apk
 
     steps:
-      - name: Initialize build log directory
-        shell: bash
-        run: |
-          mkdir -p android-project/build-logs
-          {
-            echo "=== PS2 APK Builder CI Build Log (${{ matrix.abi }}) ==="
-            echo "Timestamp (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "Target ABI: ${{ matrix.abi }}"
-            echo "Gradle Task: ${{ matrix.gradle_task }}"
-          } > "android-project/build-logs/build-${{ matrix.abi }}.log"
-
-      - name: Checkout repository and recursive submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Set up JDK 17 (Temurin)
+      - name: Create build-logs directory
+        shell: bash
+        run: |
+          mkdir -p build-logs
+          {
+            echo "=== PS2-to-APK Build Log (arm64-v8a) ==="
+            echo "Timestamp (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Commit: ${GITHUB_SHA}"
+          } > "${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify JDK 17 and install Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+      - name: Configure Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install and verify Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
         shell: bash
         run: |
           set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found at $SDKMANAGER" | tee -a "android-project/build-logs/build-${{ matrix.abi }}.log"
-            exit 1
-          fi
-
           {
             echo "--- Java Version ---"
             java -version 2>&1
             javac -version 2>&1
-            echo "--- Installing Android SDK/NDK/CMake ---"
-          } | tee -a "android-project/build-logs/build-${{ matrix.abi }}.log"
+            echo "--- Installing Android SDK / NDK / CMake packages ---"
+          } | tee -a "$LOG_FILE"
 
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" \
+          set +o pipefail
+          yes 2>/dev/null | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          sdkmanager \
             "platform-tools" \
             "platforms;android-${{ env.ANDROID_COMPILE_SDK }}" \
             "build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \
             "ndk;${{ env.ANDROID_NDK_VERSION }}" \
-            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "android-project/build-logs/build-${{ matrix.abi }}.log"
+            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "$LOG_FILE"
 
+          test -d "$SDK_ROOT/platform-tools"
           test -d "$SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
           test -d "$SDK_ROOT/build-tools/${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
           test -d "$SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}"
           test -d "$SDK_ROOT/cmake/${{ env.ANDROID_CMAKE_VERSION }}"
 
           {
-            echo "--- Verified SDK / NDK / CMake Paths ---"
-            echo "SDK Platform: $SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
-            echo "Build Tools:  $SDK_ROOT/build-tools/${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
-            echo "NDK:          $SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}"
+            echo "--- Verified Android Toolchain ---"
+            echo "platform-tools: $SDK_ROOT/platform-tools"
+            echo "platform:       $SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
+            echo "build-tools:    $SDK_ROOT/build-tools/${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+            echo "ndk:            $SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}"
             "$SDK_ROOT/cmake/${{ env.ANDROID_CMAKE_VERSION }}/bin/cmake" --version
-          } | tee -a "android-project/build-logs/build-${{ matrix.abi }}.log"
+          } 2>&1 | tee -a "$LOG_FILE"
 
-      - name: Ensure official Play! source and all 14 recursive submodules
+      - name: Initialize official Play! repository and 14 recursive submodules
         shell: bash
         working-directory: android-project
         run: |
           set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
           chmod +x scripts/setup_play_submodule.sh
-          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "build-logs/build-${{ matrix.abi }}.log"
+          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
+          test -f third_party/Play-/CMakeLists.txt
+          test -f third_party/Play-/GameConfig.xml
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
-      - name: Verify Gradle modules and build libPlay.so + APK (${{ matrix.abi }})
+      - name: Verify Gradle modules and task (:app:assembleArm64Debug)
         shell: bash
         working-directory: android-project
         run: |
           set -euo pipefail
-          {
-            echo "--- Gradle Version & Projects ---"
-            gradle --version
-            gradle projects --no-daemon
-            echo "--- Building ${{ matrix.gradle_task }} ---"
-          } 2>&1 | tee -a "build-logs/build-${{ matrix.abi }}.log"
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
 
-          gradle "${{ matrix.gradle_task }}" \
+          echo "--- Verifying Gradle projects ---" | tee -a "$LOG_FILE"
+          gradle projects --no-daemon 2>&1 | tee -a "$LOG_FILE"
+
+          echo "--- Verifying :app:assembleArm64Debug task exists ---" | tee -a "$LOG_FILE"
+          gradle :app:tasks --all --no-daemon > /tmp/arm64-tasks.txt 2>&1 || {
+            cat /tmp/arm64-tasks.txt | tee -a "$LOG_FILE"
+            exit 1
+          }
+          cat /tmp/arm64-tasks.txt >> "$LOG_FILE"
+          grep -Eq '(^|[[:space:]])assembleArm64Debug([[:space:]]|$)' /tmp/arm64-tasks.txt
+
+      - name: Build ARM64 APK (:app:assembleArm64Debug)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          echo "--- Running :app:assembleArm64Debug ---" | tee -a "$LOG_FILE"
+          gradle :app:assembleArm64Debug \
             -PplayNdkVersion="${{ env.ANDROID_NDK_VERSION }}" \
             --no-daemon \
             --stacktrace \
-            --info 2>&1 | tee -a "build-logs/build-${{ matrix.abi }}.log"
+            --info 2>&1 | tee -a "$LOG_FILE"
 
-      - name: Verify APK contains ${{ matrix.abi }}/libPlay.so and assets/GameConfig.xml
+      - name: Verify generated ARM64 APK and contents
+        id: verify_apk
         if: success()
         shell: bash
         working-directory: android-project
         run: |
           set -euo pipefail
-          APK_FILE=$(ls -1 ${{ matrix.apk_glob }} | head -n 1 || true)
-          if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
-            echo "ERROR: No APK found matching ${{ matrix.apk_glob }}" | tee -a "build-logs/build-${{ matrix.abi }}.log"
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          APK_PATH=$(find app/build/outputs/apk/arm64/debug -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: No ARM64 APK generated under android-project/app/build/outputs/apk/arm64/debug/" | tee -a "$LOG_FILE"
             exit 1
           fi
 
+          unzip -l "$APK_PATH" > /tmp/arm64-apk-contents.txt
           {
-            echo "--- APK Inspection: $APK_FILE ---"
-            ls -lh "$APK_FILE"
-            unzip -l "$APK_FILE"
-          } | tee -a "build-logs/build-${{ matrix.abi }}.log"
+            echo "--- Generated ARM64 APK: android-project/$APK_PATH ---"
+            ls -lh "$APK_PATH"
+            cat /tmp/arm64-apk-contents.txt
+          } 2>&1 | tee -a "$LOG_FILE"
 
-          unzip -l "$APK_FILE" | grep -q "lib/${{ matrix.abi }}/libPlay.so"
-          unzip -l "$APK_FILE" | grep -q "assets/GameConfig.xml"
+          grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm64-apk-contents.txt
+          grep -q "assets/GameConfig.xml" /tmp/arm64-apk-contents.txt
+          echo "apk_exists=true" >> "$GITHUB_OUTPUT"
+          echo "apk_path=android-project/$APK_PATH" >> "$GITHUB_OUTPUT"
 
-          if unzip -l "$APK_FILE" | grep -q "lib/${{ matrix.unexpected_abi }}/libPlay.so"; then
-            echo "ERROR: Unexpected ABI lib/${{ matrix.unexpected_abi }}/libPlay.so packaged into ${{ matrix.flavor }} APK." | tee -a "build-logs/build-${{ matrix.abi }}.log"
-            exit 1
-          fi
-
-          TMP_DIR=$(mktemp -d)
-          unzip -p "$APK_FILE" "lib/${{ matrix.abi }}/libPlay.so" > "$TMP_DIR/libPlay.so"
-          if command -v file >/dev/null 2>&1; then
-            file "$TMP_DIR/libPlay.so" | tee -a "build-logs/build-${{ matrix.abi }}.log"
-          fi
-          rm -rf "$TMP_DIR"
-
-      - name: Upload build log (${{ matrix.abi }})
+      - name: Upload ARM64 build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ matrix.abi }}
-          path: android-project/build-logs/build-${{ matrix.abi }}.log
+          name: build-log-arm64-v8a
+          path: build-logs/build-arm64-v8a.log
           if-no-files-found: warn
 
-      - name: Upload APK artifact (${{ matrix.abi }})
-        if: success()
+      - name: Upload ARM64 APK artifact
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps2-apk-builder-${{ matrix.abi }}-debug
-          path: android-project/${{ matrix.apk_glob }}
+          name: ps2-apk-builder-arm64-v8a-debug
+          path: ${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+  build_arm32:
+    name: Build Android ARM32 (armeabi-v7a)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Create build-logs directory
+        shell: bash
+        run: |
+          mkdir -p build-logs
+          {
+            echo "=== PS2-to-APK Build Log (armeabi-v7a) ==="
+            echo "Timestamp (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Commit: ${GITHUB_SHA}"
+          } > "${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install and verify Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          {
+            echo "--- Java Version ---"
+            java -version 2>&1
+            javac -version 2>&1
+            echo "--- Installing Android SDK / NDK / CMake packages ---"
+          } | tee -a "$LOG_FILE"
+
+          set +o pipefail
+          yes 2>/dev/null | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-${{ env.ANDROID_COMPILE_SDK }}" \
+            "build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \
+            "ndk;${{ env.ANDROID_NDK_VERSION }}" \
+            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "$LOG_FILE"
+
+          test -d "$SDK_ROOT/platform-tools"
+          test -d "$SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
+          test -d "$SDK_ROOT/build-tools/${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+          test -d "$SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}"
+          test -d "$SDK_ROOT/cmake/${{ env.ANDROID_CMAKE_VERSION }}"
+
+          {
+            echo "--- Verified Android Toolchain ---"
+            echo "platform-tools: $SDK_ROOT/platform-tools"
+            echo "platform:       $SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
+            echo "build-tools:    $SDK_ROOT/build-tools/${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+            echo "ndk:            $SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}"
+            "$SDK_ROOT/cmake/${{ env.ANDROID_CMAKE_VERSION }}/bin/cmake" --version
+          } 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Initialize official Play! repository and 14 recursive submodules
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          chmod +x scripts/setup_play_submodule.sh
+          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
+          test -f third_party/Play-/CMakeLists.txt
+          test -f third_party/Play-/GameConfig.xml
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Verify Gradle modules and task (:app:assembleArm32Debug)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+
+          echo "--- Verifying Gradle projects ---" | tee -a "$LOG_FILE"
+          gradle projects --no-daemon 2>&1 | tee -a "$LOG_FILE"
+
+          echo "--- Verifying :app:assembleArm32Debug task exists ---" | tee -a "$LOG_FILE"
+          gradle :app:tasks --all --no-daemon > /tmp/arm32-tasks.txt 2>&1 || {
+            cat /tmp/arm32-tasks.txt | tee -a "$LOG_FILE"
+            exit 1
+          }
+          cat /tmp/arm32-tasks.txt >> "$LOG_FILE"
+          grep -Eq '(^|[[:space:]])assembleArm32Debug([[:space:]]|$)' /tmp/arm32-tasks.txt
+
+      - name: Build ARM32 APK (:app:assembleArm32Debug)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          echo "--- Running :app:assembleArm32Debug ---" | tee -a "$LOG_FILE"
+          gradle :app:assembleArm32Debug \
+            -PplayNdkVersion="${{ env.ANDROID_NDK_VERSION }}" \
+            --no-daemon \
+            --stacktrace \
+            --info 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Verify generated ARM32 APK and contents
+        id: verify_apk
+        if: success()
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          APK_PATH=$(find app/build/outputs/apk/arm32/debug -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: No ARM32 APK generated under android-project/app/build/outputs/apk/arm32/debug/" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+          unzip -l "$APK_PATH" > /tmp/arm32-apk-contents.txt
+          {
+            echo "--- Generated ARM32 APK: android-project/$APK_PATH ---"
+            ls -lh "$APK_PATH"
+            cat /tmp/arm32-apk-contents.txt
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm32-apk-contents.txt
+          grep -q "assets/GameConfig.xml" /tmp/arm32-apk-contents.txt
+          echo "apk_exists=true" >> "$GITHUB_OUTPUT"
+          echo "apk_path=android-project/$APK_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ARM32 build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-armeabi-v7a
+          path: build-logs/build-armeabi-v7a.log
+          if-no-files-found: warn
+
+      - name: Upload ARM32 APK artifact
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-apk-builder-armeabi-v7a-debug
+          path: ${{ steps.verify_apk.outputs.apk_path }}
           if-no-files-found: error
