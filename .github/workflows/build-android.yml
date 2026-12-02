@@ -43,8 +43,10 @@ jobs:
 
       - name: Configure Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
 
-      - name: Install and verify Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+      - name: Accept Android SDK licenses non-interactively
         shell: bash
         run: |
           set -euo pipefail
@@ -55,23 +57,62 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
+          SDKMANAGER_BIN="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER_BIN" ] || [ ! -x "$SDKMANAGER_BIN" ]; then
+            echo "ERROR: sdkmanager executable not found under $SDK_ROOT" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
           {
             echo "--- Java Version ---"
             java -version 2>&1
             javac -version 2>&1
-            echo "--- Installing Android SDK / NDK / CMake packages ---"
+            echo "--- Accepting Android SDK Licenses (non-interactive) ---"
+            echo "Using sdkmanager: $SDKMANAGER_BIN"
           } | tee -a "$LOG_FILE"
 
           set +o pipefail
-          yes 2>/dev/null | sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
+          LICENSE_EXIT="${PIPESTATUS[1]}"
           set -o pipefail
 
-          sdkmanager \
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "ERROR: sdkmanager --licenses failed with exit code $LICENSE_EXIT" | tee -a "$LOG_FILE"
+            exit "$LICENSE_EXIT"
+          fi
+
+          echo "--- Verifying All Required Android SDK Licenses Are Accepted ---" | tee -a "$LOG_FILE"
+          set +o pipefail
+          printf 'n\n' | "$SDKMANAGER_BIN" --licenses > /tmp/arm64-license-verify.txt 2>&1
+          VERIFY_EXIT="${PIPESTATUS[1]}"
+          set -o pipefail
+
+          cat /tmp/arm64-license-verify.txt | tee -a "$LOG_FILE"
+          ls -la "$SDK_ROOT/licenses" 2>&1 | tee -a "$LOG_FILE" || true
+
+          if [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm64-license-verify.txt; then
+            echo "ERROR: Required Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+      - name: Install and verify Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "--- Installing Android SDK / NDK / CMake packages ---" | tee -a "$LOG_FILE"
+          "$SDKMANAGER_BIN" \
             "platform-tools" \
             "platforms;android-${{ env.ANDROID_COMPILE_SDK }}" \
             "build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \
             "ndk;${{ env.ANDROID_NDK_VERSION }}" \
-            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "$LOG_FILE"
+            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
 
           test -d "$SDK_ROOT/platform-tools"
           test -d "$SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
@@ -207,8 +248,10 @@ jobs:
 
       - name: Configure Android SDK command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
 
-      - name: Install and verify Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+      - name: Accept Android SDK licenses non-interactively
         shell: bash
         run: |
           set -euo pipefail
@@ -219,23 +262,62 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
+          SDKMANAGER_BIN="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER_BIN" ] || [ ! -x "$SDKMANAGER_BIN" ]; then
+            echo "ERROR: sdkmanager executable not found under $SDK_ROOT" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
           {
             echo "--- Java Version ---"
             java -version 2>&1
             javac -version 2>&1
-            echo "--- Installing Android SDK / NDK / CMake packages ---"
+            echo "--- Accepting Android SDK Licenses (non-interactive) ---"
+            echo "Using sdkmanager: $SDKMANAGER_BIN"
           } | tee -a "$LOG_FILE"
 
           set +o pipefail
-          yes 2>/dev/null | sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
+          LICENSE_EXIT="${PIPESTATUS[1]}"
           set -o pipefail
 
-          sdkmanager \
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "ERROR: sdkmanager --licenses failed with exit code $LICENSE_EXIT" | tee -a "$LOG_FILE"
+            exit "$LICENSE_EXIT"
+          fi
+
+          echo "--- Verifying All Required Android SDK Licenses Are Accepted ---" | tee -a "$LOG_FILE"
+          set +o pipefail
+          printf 'n\n' | "$SDKMANAGER_BIN" --licenses > /tmp/arm32-license-verify.txt 2>&1
+          VERIFY_EXIT="${PIPESTATUS[1]}"
+          set -o pipefail
+
+          cat /tmp/arm32-license-verify.txt | tee -a "$LOG_FILE"
+          ls -la "$SDK_ROOT/licenses" 2>&1 | tee -a "$LOG_FILE" || true
+
+          if [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm32-license-verify.txt; then
+            echo "ERROR: Required Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+      - name: Install and verify Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "--- Installing Android SDK / NDK / CMake packages ---" | tee -a "$LOG_FILE"
+          "$SDKMANAGER_BIN" \
             "platform-tools" \
             "platforms;android-${{ env.ANDROID_COMPILE_SDK }}" \
             "build-tools;${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \
             "ndk;${{ env.ANDROID_NDK_VERSION }}" \
-            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "$LOG_FILE"
+            "cmake;${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
 
           test -d "$SDK_ROOT/platform-tools"
           test -d "$SDK_ROOT/platforms/android-${{ env.ANDROID_COMPILE_SDK }}"
