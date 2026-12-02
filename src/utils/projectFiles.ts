@@ -165,29 +165,116 @@ zipStorePath=wrapper/dists`,
       module: 'root',
       language: 'yaml',
       content: `name: Build PS2 APK Builder (Android ARM64 & ARM32)
-on: [push, pull_request, workflow_dispatch]
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ANDROID_COMPILE_SDK: '35'
+  ANDROID_BUILD_TOOLS_VERSION: '34.0.0'
+  ANDROID_NDK_VERSION: '25.2.9519653'
+  ANDROID_CMAKE_VERSION: '3.31.1'
+  GRADLE_VERSION: '8.11.1'
+
 jobs:
   build_android:
+    name: Build (\${{ matrix.abi }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - abi: arm64-v8a
+            unexpected_abi: armeabi-v7a
+            flavor: arm64
             gradle_task: :app:assembleArm64Debug
+            apk_glob: app/build/outputs/apk/arm64/debug/*.apk
           - abi: armeabi-v7a
+            unexpected_abi: arm64-v8a
+            flavor: arm32
             gradle_task: :app:assembleArm32Debug
-    runs-on: ubuntu-latest
+            apk_glob: app/build/outputs/apk/arm32/debug/*.apk
+
     steps:
-      - uses: actions/checkout@v4
-        with: { submodules: recursive }
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-35" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.31.1"
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.11.1' }
-      - run: gradle \${{ matrix.gradle_task }} -PplayNdkVersion=25.2.9519653 --stacktrace`,
+      - name: Initialize build log directory
+        shell: bash
+        run: |
+          mkdir -p android-project/build-logs
+          echo "=== PS2 APK Builder CI Build Log (\${{ matrix.abi }}) ===" > "android-project/build-logs/build-\${{ matrix.abi }}.log"
+
+      - name: Checkout repository and recursive submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Verify JDK 17 and install Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" \\
+            "platform-tools" \\
+            "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" \\
+            "build-tools;\${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \\
+            "ndk;\${{ env.ANDROID_NDK_VERSION }}" \\
+            "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "android-project/build-logs/build-\${{ matrix.abi }}.log"
+
+      - name: Ensure official Play! source and all 14 recursive submodules
+        shell: bash
+        working-directory: android-project
+        run: |
+          chmod +x scripts/setup_play_submodule.sh
+          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "build-logs/build-\${{ matrix.abi }}.log"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Verify Gradle modules and build libPlay.so + APK (\${{ matrix.abi }})
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          gradle projects --no-daemon 2>&1 | tee -a "build-logs/build-\${{ matrix.abi }}.log"
+          gradle "\${{ matrix.gradle_task }}" \\
+            -PplayNdkVersion="\${{ env.ANDROID_NDK_VERSION }}" \\
+            --no-daemon --stacktrace --info 2>&1 | tee -a "build-logs/build-\${{ matrix.abi }}.log"
+
+      - name: Verify APK contains \${{ matrix.abi }}/libPlay.so and assets/GameConfig.xml
+        if: success()
+        shell: bash
+        working-directory: android-project
+        run: |
+          APK_FILE=$(ls -1 \${{ matrix.apk_glob }} | head -n 1)
+          unzip -l "$APK_FILE" | tee -a "build-logs/build-\${{ matrix.abi }}.log"
+          unzip -l "$APK_FILE" | grep -q "lib/\${{ matrix.abi }}/libPlay.so"
+          unzip -l "$APK_FILE" | grep -q "assets/GameConfig.xml"
+          ! unzip -l "$APK_FILE" | grep -q "lib/\${{ matrix.unexpected_abi }}/libPlay.so"
+
+      - name: Upload build log (\${{ matrix.abi }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-\${{ matrix.abi }}
+          path: android-project/build-logs/build-\${{ matrix.abi }}.log
+
+      - name: Upload APK artifact (\${{ matrix.abi }})
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-apk-builder-\${{ matrix.abi }}-debug
+          path: android-project/\${{ matrix.apk_glob }}`,
     },
     {
       path: 'THIRD_PARTY_NOTICES.md',
@@ -249,11 +336,23 @@ Play! implements a built-in High-Level Emulation (HLE) BIOS. External copyrighte
 set -euo pipefail
 
 PLAY_DIR="third_party/Play-"
-if [ ! -d "$PLAY_DIR/.git" ]; then
+EXPECTED_SUBMODULE_COUNT=14
+
+if [ ! -e "$PLAY_DIR/.git" ]; then
   mkdir -p third_party
   git clone --recursive https://github.com/jpd002/Play-.git "$PLAY_DIR"
-else
-  git -C "$PLAY_DIR" submodule update --init --recursive
+fi
+
+git -C "$PLAY_DIR" submodule sync --recursive
+git -C "$PLAY_DIR" submodule update --init --recursive
+
+SUBMODULE_STATUS=$(git -C "$PLAY_DIR" submodule status --recursive)
+SUBMODULE_COUNT=$(echo "$SUBMODULE_STATUS" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')
+echo "Initialized Play! recursive submodules: $SUBMODULE_COUNT (expected: $EXPECTED_SUBMODULE_COUNT)"
+
+if [ "$SUBMODULE_COUNT" -lt "$EXPECTED_SUBMODULE_COUNT" ]; then
+  echo "ERROR: Expected $EXPECTED_SUBMODULE_COUNT recursive submodules." >&2
+  exit 1
 fi
 
 echo "Selected ABIs in studio: ${abiListLiteral}"
