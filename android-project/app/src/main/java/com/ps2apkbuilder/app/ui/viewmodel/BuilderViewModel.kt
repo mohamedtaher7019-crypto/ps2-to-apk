@@ -39,14 +39,18 @@ class BuilderViewModel(
         private const val KEY_ISO_URI = "preserved_iso_uri"
     }
 
-    private val emulatorEngine: Ps2EmulatorEngine = NativePs2EngineAdapter(application)
+    private val nativeAdapter = NativePs2EngineAdapter(application)
+    private val emulatorEngine: Ps2EmulatorEngine = nativeAdapter
     private val buildPipeline = ApkBuildPipeline(
         emulatorEngine = emulatorEngine,
         verifyIsoReadable = { uri -> inspectIsoUri(uri) }
     )
 
     private val _uiState = MutableStateFlow(
-        BuilderUiState(buildStages = buildPipeline.initialStages())
+        BuilderUiState(
+            targetAbis = setOf(nativeAdapter.activeAbi()),
+            buildStages = buildPipeline.initialStages()
+        )
     )
     val uiState: StateFlow<BuilderUiState> = _uiState.asStateFlow()
 

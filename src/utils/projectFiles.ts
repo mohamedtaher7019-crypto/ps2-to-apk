@@ -120,7 +120,7 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin", version.ref = "kotlin" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }`,
     },
     {
@@ -425,6 +425,15 @@ android {
     buildFeatures {
         compose = true
     }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
 }
 
 dependencies {
@@ -461,6 +470,7 @@ dependencies {
     <application
         android:allowBackup="false"
         android:allowNativeHeapPointerTagging="false"
+        android:extractNativeLibs="true"
         android:hasFragileUserData="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -693,14 +703,18 @@ class BuilderViewModel(
         private const val KEY_ISO_URI = "preserved_iso_uri"
     }
 
-    private val emulatorEngine: Ps2EmulatorEngine = NativePs2EngineAdapter(application)
+    private val nativeAdapter = NativePs2EngineAdapter(application)
+    private val emulatorEngine: Ps2EmulatorEngine = nativeAdapter
     private val buildPipeline = ApkBuildPipeline(
         emulatorEngine = emulatorEngine,
         verifyIsoReadable = { uri -> inspectIsoUri(uri) }
     )
 
     private val _uiState = MutableStateFlow(
-        BuilderUiState(buildStages = buildPipeline.initialStages())
+        BuilderUiState(
+            targetAbis = setOf(nativeAdapter.activeAbi()),
+            buildStages = buildPipeline.initialStages()
+        )
     )
     val uiState: StateFlow<BuilderUiState> = _uiState.asStateFlow()
 
@@ -1228,6 +1242,8 @@ class PlayGameActivity : ComponentActivity() {
 
     private lateinit var engineAdapter: NativePs2EngineAdapter
     private var surfaceCreated = false
+    private var activeSurface: android.view.Surface? = null
+    private var vmBooted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1243,7 +1259,16 @@ class PlayGameActivity : ComponentActivity() {
                     if (isoUri.isBlank()) {
                         bootError = "No ISO URI was passed to PlayGameActivity."
                     } else {
-                        engineAdapter.bootIsoUri(isoUri).onFailure { err ->
+                        val bootResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            engineAdapter.bootIsoUri(isoUri)
+                        }
+                        bootResult.onSuccess {
+                            vmBooted = true
+                            activeSurface?.let { surface ->
+                                engineAdapter.attachRenderSurface(surface)
+                                engineAdapter.resume()
+                            }
+                        }.onFailure { err ->
                             bootError = err.message ?: "Failed to boot ISO with Play! engine."
                         }
                     }
@@ -1258,17 +1283,26 @@ class PlayGameActivity : ComponentActivity() {
                                     holder.addCallback(object : SurfaceHolder.Callback {
                                         override fun surfaceCreated(holder: SurfaceHolder) {
                                             surfaceCreated = true
-                                            engineAdapter.attachRenderSurface(holder.surface)
-                                            engineAdapter.resume()
+                                            activeSurface = holder.surface
+                                            if (vmBooted) {
+                                                engineAdapter.attachRenderSurface(holder.surface)
+                                                engineAdapter.resume()
+                                            }
                                         }
                                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                                             surfaceCreated = true
-                                            engineAdapter.attachRenderSurface(holder.surface)
-                                            engineAdapter.resume()
+                                            activeSurface = holder.surface
+                                            if (vmBooted) {
+                                                engineAdapter.attachRenderSurface(holder.surface)
+                                                engineAdapter.resume()
+                                            }
                                         }
                                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                                             surfaceCreated = false
-                                            engineAdapter.pause()
+                                            activeSurface = null
+                                            if (vmBooted) {
+                                                engineAdapter.pause()
+                                            }
                                         }
                                     })
                                 }
@@ -1801,11 +1835,29 @@ plugins {
 
 val playRootDir = file("../third_party/Play-")
 val generatedPlayAssetsDir = layout.buildDirectory.dir("generated/playAssets")
+val generatedPlayJavaDir = layout.buildDirectory.dir("generated/playJava")
 val playNdkVersion = (project.findProperty("playNdkVersion") as? String) ?: "25.2.9519653"
 
 val copyPlayGameConfig by tasks.registering(Copy::class) {
     from(File(playRootDir, "GameConfig.xml"))
     into(generatedPlayAssetsDir)
+}
+
+val syncPlayJavaSources by tasks.registering(Sync::class) {
+    includeEmptyDirs = false
+    from(File(playRootDir, "Source/ui_android/java")) {
+        include(
+            "com/virtualapplications/play/Bootable.java",
+            "com/virtualapplications/play/BootablesInterop.java",
+            "com/virtualapplications/play/Constants.java",
+            "com/virtualapplications/play/InputManager.java",
+            "com/virtualapplications/play/InputManagerConstants.java",
+            "com/virtualapplications/play/NativeInterop.java",
+            "com/virtualapplications/play/SettingsManager.java",
+            "com/virtualapplications/play/StatsManager.java"
+        )
+    }
+    into(generatedPlayJavaDir)
 }
 
 android {
@@ -1854,19 +1906,7 @@ android {
 
     sourceSets {
         named("main") {
-            java {
-                srcDir(File(playRootDir, "Source/ui_android/java"))
-                include(
-                    "com/virtualapplications/play/Bootable.java",
-                    "com/virtualapplications/play/BootablesInterop.java",
-                    "com/virtualapplications/play/Constants.java",
-                    "com/virtualapplications/play/InputManager.java",
-                    "com/virtualapplications/play/InputManagerConstants.java",
-                    "com/virtualapplications/play/NativeInterop.java",
-                    "com/virtualapplications/play/SettingsManager.java",
-                    "com/virtualapplications/play/StatsManager.java"
-                )
-            }
+            java.srcDir(generatedPlayJavaDir)
             assets.srcDir(generatedPlayAssetsDir)
         }
     }
@@ -1886,7 +1926,13 @@ android {
 }
 
 afterEvaluate {
-    tasks.named("preBuild") { dependsOn(copyPlayGameConfig) }
+    tasks.named("preBuild") { dependsOn(copyPlayGameConfig, syncPlayJavaSources) }
+    tasks.matching {
+        it.name.startsWith("compile") &&
+            (it.name.endsWith("JavaWithJavac") || it.name.endsWith("Kotlin"))
+    }.configureEach {
+        dependsOn(syncPlayJavaSources)
+    }
 }
 
 dependencies {
@@ -1915,17 +1961,80 @@ dependencies {
 
 import android.content.Context
 import java.io.File
+import java.io.InputStream
+import java.util.zip.ZipFile
 
 object PlayCoreLoader {
     const val LIBRARY_NAME = "Play"
     const val SHARED_OBJECT_NAME = "libPlay.so"
 
+    private const val ELF_MACHINE_ARM = 40
+    private const val ELF_MACHINE_AARCH64 = 183
+    private const val ELF_TYPE_DYN = 3
+
     @Volatile
     private var cachedLoaded: Boolean? = null
 
-    fun hasSharedObject(context: Context): Boolean {
-        val nativeDir = context.applicationInfo?.nativeLibraryDir ?: return false
-        return File(nativeDir, SHARED_OBJECT_NAME).exists()
+    fun hasSharedObject(context: Context, abiName: String = BuildConfig.TARGET_ABI): Boolean {
+        val nativeDir = context.applicationInfo?.nativeLibraryDir
+        if (nativeDir != null) {
+            val extracted = File(nativeDir, SHARED_OBJECT_NAME)
+            if (extracted.isFile && extracted.length() > 64L) return true
+        }
+        val sourceApk = context.applicationInfo?.sourceDir
+        if (sourceApk != null) {
+            val found = runCatching {
+                ZipFile(sourceApk).use { zip ->
+                    val entry = zip.getEntry("lib/\$abiName/\$SHARED_OBJECT_NAME")
+                    entry != null && entry.size > 64L
+                }
+            }.getOrDefault(false)
+            if (found) return true
+        }
+        return false
+    }
+
+    fun verifyElfForAbi(context: Context, abiName: String): Boolean {
+        val expectedMachine = when (abiName) {
+            "arm64-v8a" -> ELF_MACHINE_AARCH64
+            "armeabi-v7a" -> ELF_MACHINE_ARM
+            else -> return false
+        }
+        val expectedClass = when (abiName) {
+            "arm64-v8a" -> 2
+            "armeabi-v7a" -> 1
+            else -> return false
+        }
+        val nativeDir = context.applicationInfo?.nativeLibraryDir
+        if (nativeDir != null) {
+            val extracted = File(nativeDir, SHARED_OBJECT_NAME)
+            if (extracted.isFile && extracted.length() > 64L) {
+                val ok = runCatching { extracted.inputStream().use { parseElfHeader(it, expectedClass, expectedMachine) } }.getOrDefault(false)
+                if (ok) return true
+            }
+        }
+        val sourceApk = context.applicationInfo?.sourceDir ?: return false
+        return runCatching {
+            ZipFile(sourceApk).use { zip ->
+                val entry = zip.getEntry("lib/\$abiName/\$SHARED_OBJECT_NAME") ?: return@use false
+                zip.getInputStream(entry).use { parseElfHeader(it, expectedClass, expectedMachine) }
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun parseElfHeader(input: InputStream, expectedClass: Int, expectedMachine: Int): Boolean {
+        val h = ByteArray(20)
+        var read = 0
+        while (read < h.size) {
+            val c = input.read(h, read, h.size - read)
+            if (c <= 0) return false
+            read += c
+        }
+        if (h[0] != 0x7F.toByte() || h[1] != 'E'.code.toByte() || h[2] != 'L'.code.toByte() || h[3] != 'F'.code.toByte()) return false
+        if ((h[4].toInt() and 0xFF) != expectedClass || (h[5].toInt() and 0xFF) != 1) return false
+        val eType = (h[16].toInt() and 0xFF) or ((h[17].toInt() and 0xFF) shl 8)
+        val eMachine = (h[18].toInt() and 0xFF) or ((h[19].toInt() and 0xFF) shl 8)
+        return eType == ELF_TYPE_DYN && eMachine == expectedMachine
     }
 
     fun ensureLoaded(): Boolean {
@@ -1970,19 +2079,23 @@ class NativePs2EngineAdapter(private val context: Context) : Ps2EmulatorEngine {
         )
     }
 
+    fun activeAbi(): EmulatorAbi =
+        EmulatorAbi.entries.firstOrNull { it.abiName == BuildConfig.TARGET_ABI }
+            ?: EmulatorAbi.ARM64_V8A
+
     private fun buildAbiReports(): List<AbiSupportReport> {
         val activeTargetAbi = BuildConfig.TARGET_ABI
-        val hasPlayLib = PlayCoreLoader.hasSharedObject(context) && PlayCoreLoader.ensureLoaded()
+        val isLoaded = PlayCoreLoader.ensureLoaded()
         return listOf(
             AbiSupportReport(
                 abi = EmulatorAbi.ARM64_V8A,
-                state = if (hasPlayLib && activeTargetAbi == EmulatorAbi.ARM64_V8A.abiName) AbiVerificationState.VERIFIED_NATIVE_BUILD
+                state = if (isLoaded && activeTargetAbi == EmulatorAbi.ARM64_V8A.abiName && PlayCoreLoader.verifyElfForAbi(context, EmulatorAbi.ARM64_V8A.abiName)) AbiVerificationState.VERIFIED_NATIVE_BUILD
                 else AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD,
                 notes = "Upstream Play! AArch64 CodeGen JIT; compiled as libPlay.so via assembleArm64Debug."
             ),
             AbiSupportReport(
                 abi = EmulatorAbi.ARMEABI_V7A,
-                state = if (hasPlayLib && activeTargetAbi == EmulatorAbi.ARMEABI_V7A.abiName) AbiVerificationState.VERIFIED_NATIVE_BUILD
+                state = if (isLoaded && activeTargetAbi == EmulatorAbi.ARMEABI_V7A.abiName && PlayCoreLoader.verifyElfForAbi(context, EmulatorAbi.ARMEABI_V7A.abiName)) AbiVerificationState.VERIFIED_NATIVE_BUILD
                 else AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD,
                 notes = "Upstream armeabi-v7a with NEON; compiled and verified independently via assembleArm32Debug."
             )
@@ -1991,7 +2104,7 @@ class NativePs2EngineAdapter(private val context: Context) : Ps2EmulatorEngine {
 
     override suspend fun inspectCapabilities(): EngineStatus {
         val reports = buildAbiReports()
-        if (!PlayCoreLoader.ensureLoaded()) {
+        if (!PlayCoreLoader.ensureLoaded() || !PlayCoreLoader.verifyElfForAbi(context, BuildConfig.TARGET_ABI)) {
             return EngineStatus.MissingNativeCore(
                 reason = "Official Play! native library (\${PlayCoreLoader.SHARED_OBJECT_NAME}) is not compiled/bundled for \${BuildConfig.TARGET_ABI}.",
                 expectedSharedLibraries = listOf(PlayCoreLoader.SHARED_OBJECT_NAME),
@@ -2013,10 +2126,14 @@ class NativePs2EngineAdapter(private val context: Context) : Ps2EmulatorEngine {
     }
 
     override suspend fun verifyNativeLibrariesForAbis(abis: Set<EmulatorAbi>): Result<List<String>> {
-        val hasLibrary = PlayCoreLoader.hasSharedObject(context) && PlayCoreLoader.ensureLoaded()
+        val isLoaded = PlayCoreLoader.ensureLoaded()
         val compiledAbi = BuildConfig.TARGET_ABI
-        val missing = abis.filter { !hasLibrary || compiledAbi != it.abiName }
-            .map { "jniLibs/\${it.abiName}/\${PlayCoreLoader.SHARED_OBJECT_NAME}" }
+        val missing = abis.filter { abi ->
+            !isLoaded ||
+                compiledAbi != abi.abiName ||
+                !PlayCoreLoader.hasSharedObject(context, abi.abiName) ||
+                !PlayCoreLoader.verifyElfForAbi(context, abi.abiName)
+        }.map { "jniLibs/\${it.abiName}/\${PlayCoreLoader.SHARED_OBJECT_NAME}" }
         return if (missing.isEmpty()) Result.success(abis.map { "\${it.abiName}/\${PlayCoreLoader.SHARED_OBJECT_NAME}" })
         else Result.failure(IllegalStateException("Missing compiled Play! native binaries: \${missing.joinToString(", ")}"))
     }

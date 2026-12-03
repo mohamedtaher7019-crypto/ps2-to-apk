@@ -3,6 +3,7 @@ package com.ps2apkbuilder.app.runtime
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
@@ -32,6 +33,8 @@ import com.ps2apkbuilder.emulator.ndk.NativePs2EngineAdapter
 import com.ps2apkbuilder.emulator.ndk.PlayCoreLoader
 import com.virtualapplications.play.InputManager
 import com.virtualapplications.play.InputManagerConstants
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Standalone game launcher Activity for booting a selected PlayStation 2 ISO
@@ -47,6 +50,8 @@ class PlayGameActivity : ComponentActivity() {
 
     private lateinit var engineAdapter: NativePs2EngineAdapter
     private var surfaceCreated = false
+    private var activeSurface: Surface? = null
+    private var vmBooted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +69,16 @@ class PlayGameActivity : ComponentActivity() {
                     if (isoUri.isBlank()) {
                         bootError = "No ISO URI was passed to PlayGameActivity."
                     } else {
-                        engineAdapter.bootIsoUri(isoUri).onFailure { err ->
+                        val bootResult = withContext(Dispatchers.IO) {
+                            engineAdapter.bootIsoUri(isoUri)
+                        }
+                        bootResult.onSuccess {
+                            vmBooted = true
+                            activeSurface?.let { surface ->
+                                engineAdapter.attachRenderSurface(surface)
+                                engineAdapter.resume()
+                            }
+                        }.onFailure { err ->
                             bootError = err.message ?: "Failed to boot ISO with Play! engine."
                         }
                     }
@@ -83,8 +97,11 @@ class PlayGameActivity : ComponentActivity() {
                                     holder.addCallback(object : SurfaceHolder.Callback {
                                         override fun surfaceCreated(holder: SurfaceHolder) {
                                             surfaceCreated = true
-                                            engineAdapter.attachRenderSurface(holder.surface)
-                                            engineAdapter.resume()
+                                            activeSurface = holder.surface
+                                            if (vmBooted) {
+                                                engineAdapter.attachRenderSurface(holder.surface)
+                                                engineAdapter.resume()
+                                            }
                                         }
 
                                         override fun surfaceChanged(
@@ -94,13 +111,19 @@ class PlayGameActivity : ComponentActivity() {
                                             height: Int
                                         ) {
                                             surfaceCreated = true
-                                            engineAdapter.attachRenderSurface(holder.surface)
-                                            engineAdapter.resume()
+                                            activeSurface = holder.surface
+                                            if (vmBooted) {
+                                                engineAdapter.attachRenderSurface(holder.surface)
+                                                engineAdapter.resume()
+                                            }
                                         }
 
                                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                                             surfaceCreated = false
-                                            engineAdapter.pause()
+                                            activeSurface = null
+                                            if (vmBooted) {
+                                                engineAdapter.pause()
+                                            }
                                         }
                                     })
                                 }

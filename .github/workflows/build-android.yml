@@ -177,7 +177,7 @@ jobs:
             --stacktrace \
             --info 2>&1 | tee -a "$LOG_FILE"
 
-      - name: Verify generated ARM64 APK and contents
+      - name: Verify generated ARM64 APK and libPlay.so ELF binary
         id: verify_apk
         if: success()
         shell: bash
@@ -201,8 +201,34 @@ jobs:
 
           grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm64-apk-contents.txt
           grep -q "assets/GameConfig.xml" /tmp/arm64-apk-contents.txt
+          if grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm64-apk-contents.txt; then
+            echo "ERROR: Unexpected armeabi-v7a libPlay.so bundled in ARM64 APK" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+          mkdir -p "${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a"
+          SO_PATH="${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a/libPlay.so"
+          unzip -p "$APK_PATH" "lib/arm64-v8a/libPlay.so" > "$SO_PATH"
+          test -s "$SO_PATH"
+
+          readelf -h "$SO_PATH" > /tmp/arm64-elf-header.txt
+          readelf --dyn-syms "$SO_PATH" > /tmp/arm64-elf-dynsyms.txt
+
+          {
+            echo "--- Verifying lib/arm64-v8a/libPlay.so ELF Header & JNI Exports ---"
+            ls -lh "$SO_PATH"
+            file "$SO_PATH"
+            cat /tmp/arm64-elf-header.txt
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          grep -qE 'Class:[[:space:]]+ELF64' /tmp/arm64-elf-header.txt
+          grep -qE 'Type:[[:space:]]+DYN' /tmp/arm64-elf-header.txt
+          grep -qE 'Machine:[[:space:]]+AArch64' /tmp/arm64-elf-header.txt
+          grep -q 'Java_com_virtualapplications_play_NativeInterop_bootDiskImage' /tmp/arm64-elf-dynsyms.txt
+
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "so_path=build-logs/verified-libs/arm64-v8a/libPlay.so" >> "$GITHUB_OUTPUT"
 
       - name: Upload ARM64 build log
         if: always()
@@ -218,6 +244,14 @@ jobs:
         with:
           name: ps2-apk-builder-arm64-v8a-debug
           path: ${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Upload verified ARM64 libPlay.so
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libPlay-arm64-v8a
+          path: ${{ steps.verify_apk.outputs.so_path }}
           if-no-files-found: error
 
   build_arm32:
@@ -383,7 +417,7 @@ jobs:
             --stacktrace \
             --info 2>&1 | tee -a "$LOG_FILE"
 
-      - name: Verify generated ARM32 APK and contents
+      - name: Verify generated ARM32 APK and libPlay.so ELF binary
         id: verify_apk
         if: success()
         shell: bash
@@ -407,8 +441,34 @@ jobs:
 
           grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm32-apk-contents.txt
           grep -q "assets/GameConfig.xml" /tmp/arm32-apk-contents.txt
+          if grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm32-apk-contents.txt; then
+            echo "ERROR: Unexpected arm64-v8a libPlay.so bundled in ARM32 APK" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+          mkdir -p "${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a"
+          SO_PATH="${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a/libPlay.so"
+          unzip -p "$APK_PATH" "lib/armeabi-v7a/libPlay.so" > "$SO_PATH"
+          test -s "$SO_PATH"
+
+          readelf -h "$SO_PATH" > /tmp/arm32-elf-header.txt
+          readelf --dyn-syms "$SO_PATH" > /tmp/arm32-elf-dynsyms.txt
+
+          {
+            echo "--- Verifying lib/armeabi-v7a/libPlay.so ELF Header & JNI Exports ---"
+            ls -lh "$SO_PATH"
+            file "$SO_PATH"
+            cat /tmp/arm32-elf-header.txt
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          grep -qE 'Class:[[:space:]]+ELF32' /tmp/arm32-elf-header.txt
+          grep -qE 'Type:[[:space:]]+DYN' /tmp/arm32-elf-header.txt
+          grep -qE 'Machine:[[:space:]]+ARM' /tmp/arm32-elf-header.txt
+          grep -q 'Java_com_virtualapplications_play_NativeInterop_bootDiskImage' /tmp/arm32-elf-dynsyms.txt
+
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "so_path=build-logs/verified-libs/armeabi-v7a/libPlay.so" >> "$GITHUB_OUTPUT"
 
       - name: Upload ARM32 build log
         if: always()
@@ -424,4 +484,12 @@ jobs:
         with:
           name: ps2-apk-builder-armeabi-v7a-debug
           path: ${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Upload verified ARM32 libPlay.so
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libPlay-armeabi-v7a
+          path: ${{ steps.verify_apk.outputs.so_path }}
           if-no-files-found: error

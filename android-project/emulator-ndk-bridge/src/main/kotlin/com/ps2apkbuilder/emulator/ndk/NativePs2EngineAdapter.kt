@@ -44,35 +44,45 @@ class NativePs2EngineAdapter(
         )
     }
 
+    fun activeAbi(): EmulatorAbi =
+        EmulatorAbi.entries.firstOrNull { it.abiName == BuildConfig.TARGET_ABI }
+            ?: EmulatorAbi.ARM64_V8A
+
     private fun buildAbiReports(): List<AbiSupportReport> {
         val activeTargetAbi = BuildConfig.TARGET_ABI
-        val hasPlayLib = PlayCoreLoader.hasSharedObject(context) && PlayCoreLoader.ensureLoaded()
+        val isLoaded = PlayCoreLoader.ensureLoaded()
 
         return listOf(
             AbiSupportReport(
                 abi = EmulatorAbi.ARM64_V8A,
-                state = if (hasPlayLib && activeTargetAbi == EmulatorAbi.ARM64_V8A.abiName) {
+                state = if (isLoaded &&
+                    activeTargetAbi == EmulatorAbi.ARM64_V8A.abiName &&
+                    PlayCoreLoader.verifyElfForAbi(context, EmulatorAbi.ARM64_V8A.abiName)
+                ) {
                     AbiVerificationState.VERIFIED_NATIVE_BUILD
                 } else {
                     AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD
                 },
-                notes = "Upstream Play! uses AArch64 CodeGen JIT and targets arm64-v8a; compiled as libPlay.so via assembleArm64Debug/Release."
+                notes = "Upstream Play! uses AArch64 CodeGen JIT and targets arm64-v8a; compiled as libPlay.so via assembleArm64Debug."
             ),
             AbiSupportReport(
                 abi = EmulatorAbi.ARMEABI_V7A,
-                state = if (hasPlayLib && activeTargetAbi == EmulatorAbi.ARMEABI_V7A.abiName) {
+                state = if (isLoaded &&
+                    activeTargetAbi == EmulatorAbi.ARMEABI_V7A.abiName &&
+                    PlayCoreLoader.verifyElfForAbi(context, EmulatorAbi.ARMEABI_V7A.abiName)
+                ) {
                     AbiVerificationState.VERIFIED_NATIVE_BUILD
                 } else {
                     AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD
                 },
-                notes = "Upstream build_android lists armeabi-v7a with NEON; must be compiled and verified independently via assembleArm32Debug/Release."
+                notes = "Upstream build_android lists armeabi-v7a with NEON; must be compiled and verified independently via assembleArm32Debug."
             )
         )
     }
 
     override suspend fun inspectCapabilities(): EngineStatus {
         val reports = buildAbiReports()
-        if (!PlayCoreLoader.ensureLoaded()) {
+        if (!PlayCoreLoader.ensureLoaded() || !PlayCoreLoader.verifyElfForAbi(context, BuildConfig.TARGET_ABI)) {
             return EngineStatus.MissingNativeCore(
                 reason = "Official Play! native library (${PlayCoreLoader.SHARED_OBJECT_NAME}) is not compiled/bundled for ${BuildConfig.TARGET_ABI}. Build with Android SDK 35, Android NDK, and CMake 3.31.1.",
                 expectedSharedLibraries = listOf(PlayCoreLoader.SHARED_OBJECT_NAME),
@@ -96,11 +106,14 @@ class NativePs2EngineAdapter(
 
     override suspend fun verifyNativeLibrariesForAbis(abis: Set<EmulatorAbi>): Result<List<String>> {
         val missing = mutableListOf<String>()
-        val hasLibrary = PlayCoreLoader.hasSharedObject(context) && PlayCoreLoader.ensureLoaded()
+        val isLoaded = PlayCoreLoader.ensureLoaded()
         val compiledAbi = BuildConfig.TARGET_ABI
 
         abis.forEach { abi ->
-            if (!hasLibrary || compiledAbi != abi.abiName) {
+            val hasValidBinary = PlayCoreLoader.hasSharedObject(context, abi.abiName) &&
+                PlayCoreLoader.verifyElfForAbi(context, abi.abiName)
+            val isActiveAbiLoaded = isLoaded && compiledAbi == abi.abiName
+            if (!hasValidBinary || !isActiveAbiLoaded) {
                 missing += "jniLibs/${abi.abiName}/${PlayCoreLoader.SHARED_OBJECT_NAME}"
             }
         }
