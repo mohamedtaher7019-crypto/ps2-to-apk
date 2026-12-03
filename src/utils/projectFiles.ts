@@ -514,14 +514,26 @@ jobs:
           mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a"
           SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a/libPlay.so"
           unzip -p "$FINAL_APK" "lib/arm64-v8a/libPlay.so" > "$SO_PATH"
+          NDK_LLVM_BIN="$SDK_ROOT/ndk/\${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NM_BIN="$NDK_LLVM_BIN/llvm-nm"
+          [ -x "$NM_BIN" ] || NM_BIN="$(command -v nm)"
           readelf -h "$SO_PATH" > /tmp/arm64-elf-header.txt
           readelf --dyn-syms -W "$SO_PATH" > /tmp/arm64-elf-dynsyms.txt
+          "$NM_BIN" -D --defined-only "$SO_PATH" > /tmp/arm64-elf-nm.txt
+          grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm64-elf-dynsyms.txt | tee -a "$LOG_FILE" || true
           grep -qE 'Class:[[:space:]]+ELF64' /tmp/arm64-elf-header.txt
           grep -qE 'Type:[[:space:]]+DYN' /tmp/arm64-elf-header.txt
           grep -qE 'Machine:[[:space:]]+AArch64' /tmp/arm64-elf-header.txt
-          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_StatsManager_getFrames; do
-            grep -Eq "FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]]|$)" /tmp/arm64-elf-dynsyms.txt
+          MISSING_COUNT=0
+          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_NativeInterop_saveState Java_com_virtualapplications_play_NativeInterop_loadState Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_BootablesInterop_getBootables Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_InputManager_getVirtualPadItems Java_com_virtualapplications_play_SettingsManager_save Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger Java_com_virtualapplications_play_StatsManager_getFrames Java_com_virtualapplications_play_StatsManager_getDrawCalls Java_com_virtualapplications_play_StatsManager_clearStats Java_com_virtualapplications_play_StatsManager_isProfiling Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
+            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]@]|$)" /tmp/arm64-elf-dynsyms.txt || grep -Eq "[[:space:]][TW][[:space:]]+\${sym}$" /tmp/arm64-elf-nm.txt; then
+              echo "[arm64-v8a] JNI symbol FOUND: $sym" | tee -a "$LOG_FILE"
+            else
+              echo "[arm64-v8a] JNI symbol MISSING: $sym" | tee -a "$LOG_FILE"
+              MISSING_COUNT=$((MISSING_COUNT + 1))
+            fi
           done
+          test "$MISSING_COUNT" -eq 0
 
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/dist/ps2-apk-builder-arm64-v8a.apk" >> "$GITHUB_OUTPUT"
@@ -539,7 +551,7 @@ jobs:
         if: success() && steps.verify_apk.outputs.apk_exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps2-apk-builder-arm64-v8a
+          name: ps2-apk-builder-arm64
           path: \${{ steps.verify_apk.outputs.apk_path }}
           if-no-files-found: error
 
@@ -693,14 +705,26 @@ jobs:
           mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a"
           SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a/libPlay.so"
           unzip -p "$FINAL_APK" "lib/armeabi-v7a/libPlay.so" > "$SO_PATH"
+          NDK_LLVM_BIN="$SDK_ROOT/ndk/\${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NM_BIN="$NDK_LLVM_BIN/llvm-nm"
+          [ -x "$NM_BIN" ] || NM_BIN="$(command -v nm)"
           readelf -h "$SO_PATH" > /tmp/arm32-elf-header.txt
           readelf --dyn-syms -W "$SO_PATH" > /tmp/arm32-elf-dynsyms.txt
+          "$NM_BIN" -D --defined-only "$SO_PATH" > /tmp/arm32-elf-nm.txt
+          grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm32-elf-dynsyms.txt | tee -a "$LOG_FILE" || true
           grep -qE 'Class:[[:space:]]+ELF32' /tmp/arm32-elf-header.txt
           grep -qE 'Type:[[:space:]]+DYN' /tmp/arm32-elf-header.txt
           grep -qE 'Machine:[[:space:]]+ARM' /tmp/arm32-elf-header.txt
-          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_StatsManager_getFrames; do
-            grep -Eq "FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]]|$)" /tmp/arm32-elf-dynsyms.txt
+          MISSING_COUNT=0
+          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_NativeInterop_saveState Java_com_virtualapplications_play_NativeInterop_loadState Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_BootablesInterop_getBootables Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_InputManager_getVirtualPadItems Java_com_virtualapplications_play_SettingsManager_save Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger Java_com_virtualapplications_play_StatsManager_getFrames Java_com_virtualapplications_play_StatsManager_getDrawCalls Java_com_virtualapplications_play_StatsManager_clearStats Java_com_virtualapplications_play_StatsManager_isProfiling Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
+            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]@]|$)" /tmp/arm32-elf-dynsyms.txt || grep -Eq "[[:space:]][TW][[:space:]]+\${sym}$" /tmp/arm32-elf-nm.txt; then
+              echo "[armeabi-v7a] JNI symbol FOUND: $sym" | tee -a "$LOG_FILE"
+            else
+              echo "[armeabi-v7a] JNI symbol MISSING: $sym" | tee -a "$LOG_FILE"
+              MISSING_COUNT=$((MISSING_COUNT + 1))
+            fi
           done
+          test "$MISSING_COUNT" -eq 0
 
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/dist/ps2-apk-builder-armeabi-v7a.apk" >> "$GITHUB_OUTPUT"
@@ -718,7 +742,7 @@ jobs:
         if: success() && steps.verify_apk.outputs.apk_exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps2-apk-builder-armeabi-v7a
+          name: ps2-apk-builder-arm32
           path: \${{ steps.verify_apk.outputs.apk_path }}
           if-no-files-found: error
 

@@ -462,25 +462,37 @@ jobs:
             exit 1
           fi
 
+          NDK_LLVM_BIN="$SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NM_BIN="$NDK_LLVM_BIN/llvm-nm"
+          if [ ! -x "$NM_BIN" ]; then
+            NM_BIN="$(command -v nm)"
+          fi
+
           readelf -h "$SO_PATH" > /tmp/arm64-elf-header.txt
           readelf --dyn-syms -W "$SO_PATH" > /tmp/arm64-elf-dynsyms.txt
+          "$NM_BIN" -D --defined-only "$SO_PATH" > /tmp/arm64-elf-nm.txt
 
           {
-            echo "--- Verifying lib/arm64-v8a/libPlay.so ELF Header & JNI Exports ---"
+            echo "--- [arm64-v8a] Verifying lib/arm64-v8a/libPlay.so ELF Header & JNI Exports ---"
             ls -lh "$SO_PATH"
             file "$SO_PATH"
             cat /tmp/arm64-elf-header.txt
-            echo "--- Exported Play! JNI Symbols (arm64-v8a) ---"
+            echo "--- [arm64-v8a] Exported Play! JNI Symbols (readelf --dyn-syms) ---"
             grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm64-elf-dynsyms.txt || true
+            echo "--- [arm64-v8a] Exported Play! JNI Symbols (nm -D --defined-only) ---"
+            grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm64-elf-nm.txt || true
           } 2>&1 | tee -a "$LOG_FILE"
 
           if ! grep -qE 'Class:[[:space:]]+ELF64' /tmp/arm64-elf-header.txt || \
              ! grep -qE 'Type:[[:space:]]+DYN' /tmp/arm64-elf-header.txt || \
              ! grep -qE 'Machine:[[:space:]]+AArch64' /tmp/arm64-elf-header.txt; then
-            echo "ERROR: arm64-v8a libPlay.so failed ELF64/DYN/AArch64 header check" | tee -a "$LOG_FILE"
+            echo "ERROR [arm64-v8a]: libPlay.so failed ELF64 / DYN / AArch64 header verification" | tee -a "$LOG_FILE"
             exit 1
           fi
 
+          echo "--- [arm64-v8a] Checking Required Play! JNI Entry Points ---" | tee -a "$LOG_FILE"
+          MISSING_SYMS=""
+          MISSING_COUNT=0
           for sym in \
             JNI_OnLoad \
             Java_com_virtualapplications_play_NativeInterop_setFilesDirPath \
@@ -494,16 +506,39 @@ jobs:
             Java_com_virtualapplications_play_NativeInterop_setupGsHandler \
             Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine \
             Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine \
+            Java_com_virtualapplications_play_NativeInterop_saveState \
+            Java_com_virtualapplications_play_NativeInterop_loadState \
+            Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged \
             Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath \
+            Java_com_virtualapplications_play_BootablesInterop_getBootables \
             Java_com_virtualapplications_play_InputManager_setButtonState \
             Java_com_virtualapplications_play_InputManager_setAxisState \
+            Java_com_virtualapplications_play_InputManager_getVirtualPadItems \
+            Java_com_virtualapplications_play_SettingsManager_save \
             Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean \
-            Java_com_virtualapplications_play_StatsManager_getFrames; do
-            if ! grep -Eq "FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+${sym}([[:space:]]|$)" /tmp/arm64-elf-dynsyms.txt; then
-              echo "ERROR: Missing exported JNI symbol in arm64-v8a libPlay.so: $sym" | tee -a "$LOG_FILE"
-              exit 1
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean \
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean \
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger \
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger \
+            Java_com_virtualapplications_play_StatsManager_getFrames \
+            Java_com_virtualapplications_play_StatsManager_getDrawCalls \
+            Java_com_virtualapplications_play_StatsManager_clearStats \
+            Java_com_virtualapplications_play_StatsManager_isProfiling \
+            Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
+            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+${sym}([[:space:]@]|$)" /tmp/arm64-elf-dynsyms.txt || \
+               grep -Eq "[[:space:]][TW][[:space:]]+${sym}$" /tmp/arm64-elf-nm.txt; then
+              echo "[arm64-v8a] JNI symbol FOUND: $sym" | tee -a "$LOG_FILE"
+            else
+              echo "[arm64-v8a] JNI symbol MISSING: $sym" | tee -a "$LOG_FILE"
+              MISSING_SYMS="$MISSING_SYMS $sym"
+              MISSING_COUNT=$((MISSING_COUNT + 1))
             fi
           done
+
+          if [ "$MISSING_COUNT" -gt 0 ]; then
+            echo "ERROR [arm64-v8a]: JNI symbol verification failed ($MISSING_COUNT missing):$MISSING_SYMS" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/dist/ps2-apk-builder-arm64-v8a.apk" >> "$GITHUB_OUTPUT"
@@ -521,7 +556,7 @@ jobs:
         if: success() && steps.verify_apk.outputs.apk_exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps2-apk-builder-arm64-v8a
+          name: ps2-apk-builder-arm64
           path: ${{ steps.verify_apk.outputs.apk_path }}
           if-no-files-found: error
 
@@ -791,25 +826,37 @@ jobs:
             exit 1
           fi
 
+          NDK_LLVM_BIN="$SDK_ROOT/ndk/${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NM_BIN="$NDK_LLVM_BIN/llvm-nm"
+          if [ ! -x "$NM_BIN" ]; then
+            NM_BIN="$(command -v nm)"
+          fi
+
           readelf -h "$SO_PATH" > /tmp/arm32-elf-header.txt
           readelf --dyn-syms -W "$SO_PATH" > /tmp/arm32-elf-dynsyms.txt
+          "$NM_BIN" -D --defined-only "$SO_PATH" > /tmp/arm32-elf-nm.txt
 
           {
-            echo "--- Verifying lib/armeabi-v7a/libPlay.so ELF Header & JNI Exports ---"
+            echo "--- [armeabi-v7a] Verifying lib/armeabi-v7a/libPlay.so ELF Header & JNI Exports ---"
             ls -lh "$SO_PATH"
             file "$SO_PATH"
             cat /tmp/arm32-elf-header.txt
-            echo "--- Exported Play! JNI Symbols (armeabi-v7a) ---"
+            echo "--- [armeabi-v7a] Exported Play! JNI Symbols (readelf --dyn-syms) ---"
             grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm32-elf-dynsyms.txt || true
+            echo "--- [armeabi-v7a] Exported Play! JNI Symbols (nm -D --defined-only) ---"
+            grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm32-elf-nm.txt || true
           } 2>&1 | tee -a "$LOG_FILE"
 
           if ! grep -qE 'Class:[[:space:]]+ELF32' /tmp/arm32-elf-header.txt || \
              ! grep -qE 'Type:[[:space:]]+DYN' /tmp/arm32-elf-header.txt || \
              ! grep -qE 'Machine:[[:space:]]+ARM' /tmp/arm32-elf-header.txt; then
-            echo "ERROR: armeabi-v7a libPlay.so failed ELF32/DYN/ARM header check" | tee -a "$LOG_FILE"
+            echo "ERROR [armeabi-v7a]: libPlay.so failed ELF32 / DYN / ARM header verification" | tee -a "$LOG_FILE"
             exit 1
           fi
 
+          echo "--- [armeabi-v7a] Checking Required Play! JNI Entry Points ---" | tee -a "$LOG_FILE"
+          MISSING_SYMS=""
+          MISSING_COUNT=0
           for sym in \
             JNI_OnLoad \
             Java_com_virtualapplications_play_NativeInterop_setFilesDirPath \
@@ -823,16 +870,39 @@ jobs:
             Java_com_virtualapplications_play_NativeInterop_setupGsHandler \
             Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine \
             Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine \
+            Java_com_virtualapplications_play_NativeInterop_saveState \
+            Java_com_virtualapplications_play_NativeInterop_loadState \
+            Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged \
             Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath \
+            Java_com_virtualapplications_play_BootablesInterop_getBootables \
             Java_com_virtualapplications_play_InputManager_setButtonState \
             Java_com_virtualapplications_play_InputManager_setAxisState \
+            Java_com_virtualapplications_play_InputManager_getVirtualPadItems \
+            Java_com_virtualapplications_play_SettingsManager_save \
             Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean \
-            Java_com_virtualapplications_play_StatsManager_getFrames; do
-            if ! grep -Eq "FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+${sym}([[:space:]]|$)" /tmp/arm32-elf-dynsyms.txt; then
-              echo "ERROR: Missing exported JNI symbol in armeabi-v7a libPlay.so: $sym" | tee -a "$LOG_FILE"
-              exit 1
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean \
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean \
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger \
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger \
+            Java_com_virtualapplications_play_StatsManager_getFrames \
+            Java_com_virtualapplications_play_StatsManager_getDrawCalls \
+            Java_com_virtualapplications_play_StatsManager_clearStats \
+            Java_com_virtualapplications_play_StatsManager_isProfiling \
+            Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
+            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+${sym}([[:space:]@]|$)" /tmp/arm32-elf-dynsyms.txt || \
+               grep -Eq "[[:space:]][TW][[:space:]]+${sym}$" /tmp/arm32-elf-nm.txt; then
+              echo "[armeabi-v7a] JNI symbol FOUND: $sym" | tee -a "$LOG_FILE"
+            else
+              echo "[armeabi-v7a] JNI symbol MISSING: $sym" | tee -a "$LOG_FILE"
+              MISSING_SYMS="$MISSING_SYMS $sym"
+              MISSING_COUNT=$((MISSING_COUNT + 1))
             fi
           done
+
+          if [ "$MISSING_COUNT" -gt 0 ]; then
+            echo "ERROR [armeabi-v7a]: JNI symbol verification failed ($MISSING_COUNT missing):$MISSING_SYMS" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/dist/ps2-apk-builder-armeabi-v7a.apk" >> "$GITHUB_OUTPUT"
@@ -850,7 +920,7 @@ jobs:
         if: success() && steps.verify_apk.outputs.apk_exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps2-apk-builder-armeabi-v7a
+          name: ps2-apk-builder-arm32
           path: ${{ steps.verify_apk.outputs.apk_path }}
           if-no-files-found: error
 
