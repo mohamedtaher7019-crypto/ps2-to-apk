@@ -490,8 +490,9 @@ jobs:
 
           ALIGNED_APK="/tmp/ps2-apk-builder-arm64-v8a-aligned.apk"
           FINAL_APK="\${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-arm64-v8a.apk"
-          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
-          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
+          "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$ALIGNED_APK" >> "$LOG_FILE" 2>&1
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
           rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
 
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK" 2>&1 | tee -a "$LOG_FILE"
@@ -500,13 +501,15 @@ jobs:
           grep -q "native-code: 'arm64-v8a'" /tmp/arm64-badging.txt
           grep -q "application-icon" /tmp/arm64-badging.txt
           grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm64-badging.txt
+          ICON_PATH=$(grep -E "application-icon|application: " /tmp/arm64-badging.txt | grep -oE "res/[^']+" | head -n 1 || true)
+          test -n "$ICON_PATH"
           unzip -l "$FINAL_APK" > /tmp/arm64-apk-contents.txt
-          grep -q "classes.dex" /tmp/arm64-apk-contents.txt
-          grep -q "resources.arsc" /tmp/arm64-apk-contents.txt
-          grep -qE 'res/(mipmap-anydpi-v26/ic_launcher\\.xml|.*ic_launcher)' /tmp/arm64-apk-contents.txt
-          grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm64-apk-contents.txt
-          grep -q "assets/GameConfig.xml" /tmp/arm64-apk-contents.txt
-          ! grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm64-apk-contents.txt
+          grep -Fq "classes.dex" /tmp/arm64-apk-contents.txt
+          grep -Fq "resources.arsc" /tmp/arm64-apk-contents.txt
+          grep -Fq "$ICON_PATH" /tmp/arm64-apk-contents.txt
+          grep -Fq "lib/arm64-v8a/libPlay.so" /tmp/arm64-apk-contents.txt
+          grep -Fq "assets/GameConfig.xml" /tmp/arm64-apk-contents.txt
+          ! grep -Fq "lib/armeabi-v7a/libPlay.so" /tmp/arm64-apk-contents.txt
 
           mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a"
           SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a/libPlay.so"
@@ -666,8 +669,9 @@ jobs:
 
           ALIGNED_APK="/tmp/ps2-apk-builder-armeabi-v7a-aligned.apk"
           FINAL_APK="\${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-armeabi-v7a.apk"
-          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
-          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
+          "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$ALIGNED_APK" >> "$LOG_FILE" 2>&1
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
           rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
 
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK" 2>&1 | tee -a "$LOG_FILE"
@@ -676,13 +680,15 @@ jobs:
           grep -q "native-code: 'armeabi-v7a'" /tmp/arm32-badging.txt
           grep -q "application-icon" /tmp/arm32-badging.txt
           grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm32-badging.txt
+          ICON_PATH=$(grep -E "application-icon|application: " /tmp/arm32-badging.txt | grep -oE "res/[^']+" | head -n 1 || true)
+          test -n "$ICON_PATH"
           unzip -l "$FINAL_APK" > /tmp/arm32-apk-contents.txt
-          grep -q "classes.dex" /tmp/arm32-apk-contents.txt
-          grep -q "resources.arsc" /tmp/arm32-apk-contents.txt
-          grep -qE 'res/(mipmap-anydpi-v26/ic_launcher\\.xml|.*ic_launcher)' /tmp/arm32-apk-contents.txt
-          grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm32-apk-contents.txt
-          grep -q "assets/GameConfig.xml" /tmp/arm32-apk-contents.txt
-          ! grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm32-apk-contents.txt
+          grep -Fq "classes.dex" /tmp/arm32-apk-contents.txt
+          grep -Fq "resources.arsc" /tmp/arm32-apk-contents.txt
+          grep -Fq "$ICON_PATH" /tmp/arm32-apk-contents.txt
+          grep -Fq "lib/armeabi-v7a/libPlay.so" /tmp/arm32-apk-contents.txt
+          grep -Fq "assets/GameConfig.xml" /tmp/arm32-apk-contents.txt
+          ! grep -Fq "lib/arm64-v8a/libPlay.so" /tmp/arm32-apk-contents.txt
 
           mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a"
           SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a/libPlay.so"
