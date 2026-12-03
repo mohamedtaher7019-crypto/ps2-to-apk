@@ -20,8 +20,8 @@ Modular Kotlin + Jetpack Compose + Android NDK C/C++ architecture integrating th
    - Android NDK `25.2.9519653` (overrideable via `-PplayNdkVersion=29.0.14206865`)
    - CMake `3.31.1`
 3. **Separate ABI Builds**:
-   - **ARM64 (`arm64-v8a`)**: `gradle :app:assembleArm64Debug` (APK: `app/build/outputs/apk/arm64/debug/`)
-   - **ARM32 (`armeabi-v7a`)**: `gradle :app:assembleArm32Debug` (APK: `app/build/outputs/apk/arm32/debug/`)
+   - **ARM64 (`arm64-v8a`)**: `gradle :app:assembleArm64Release` (APK: `app/build/outputs/apk/arm64/release/`)
+   - **ARM32 (`armeabi-v7a`)**: `gradle :app:assembleArm32Release` (APK: `app/build/outputs/apk/arm32/release/`)
 
 ## License & Copyright Compliance
 

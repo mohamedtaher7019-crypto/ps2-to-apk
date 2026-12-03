@@ -147,8 +147,8 @@ Modular Kotlin + Jetpack Compose + Android NDK C/C++ architecture integrating th
 
 ## Separate ABI Builds
 
-- **ARM64 (\`arm64-v8a\`)**: \`gradle :app:assembleArm64Debug\`
-- **ARM32 (\`armeabi-v7a\`)**: \`gradle :app:assembleArm32Debug\``,
+- **ARM64 (\`arm64-v8a\`)**: \`gradle :app:assembleArm64Release\`
+- **ARM32 (\`armeabi-v7a\`)**: \`gradle :app:assembleArm32Release\``,
     },
     {
       path: 'gradle/wrapper/gradle-wrapper.properties',
@@ -166,11 +166,12 @@ zipStorePath=wrapper/dists`,
       path: '.github/workflows/build-android.yml',
       module: 'root',
       language: 'yaml',
-      content: `name: Build PS2 APK Builder (Android ARM64 & ARM32)
+      content: `name: Build Android APKs (ARM64 & ARM32)
 
 on:
   push:
-  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 env:
@@ -181,102 +182,534 @@ env:
   GRADLE_VERSION: '8.11.1'
 
 jobs:
-  build_android:
-    name: Build (\${{ matrix.abi }})
+  preflight:
+    name: Preflight (TOML, Gradle Config & JVM Unit Tests)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - abi: arm64-v8a
-            unexpected_abi: armeabi-v7a
-            flavor: arm64
-            gradle_task: :app:assembleArm64Debug
-            apk_glob: app/build/outputs/apk/arm64/debug/*.apk
-          - abi: armeabi-v7a
-            unexpected_abi: arm64-v8a
-            flavor: arm32
-            gradle_task: :app:assembleArm32Debug
-            apk_glob: app/build/outputs/apk/arm32/debug/*.apk
 
     steps:
-      - name: Initialize build log directory
-        shell: bash
-        run: |
-          mkdir -p android-project/build-logs
-          echo "=== PS2 APK Builder CI Build Log (\${{ matrix.abi }}) ===" > "android-project/build-logs/build-\${{ matrix.abi }}.log"
-
-      - name: Checkout repository and recursive submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Set up JDK 17 (Temurin)
+      - name: Create build-logs directory
+        shell: bash
+        run: |
+          mkdir -p build-logs
+          {
+            echo "=== PS2-to-APK Preflight Verification Log ==="
+            echo "Timestamp (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Commit: \${GITHUB_SHA}"
+          } > "\${GITHUB_WORKSPACE}/build-logs/preflight.log"
+
+      - name: Validate TOML version catalog and Gradle aliases
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
+          python3 - <<'PY' 2>&1 | tee -a "$LOG_FILE"
+          import glob, re, sys, tomllib
+
+          with open("android-project/gradle/libs.versions.toml", "rb") as f:
+              catalog = tomllib.load(f)
+
+          versions = catalog.get("versions", {})
+          libraries = catalog.get("libraries", {})
+          plugins = catalog.get("plugins", {})
+          assert versions and libraries and plugins, "Missing required TOML sections"
+
+          for alias, spec in libraries.items():
+              assert isinstance(spec, dict), f"Library '{alias}' is not a table: {spec}"
+              assert any(k in spec for k in ("group", "module", "name", "version")), (
+                  f"Invalid library '{alias}' (possible dot-nested table): {spec}"
+              )
+              vref = spec.get("version", {}).get("ref") if isinstance(spec.get("version"), dict) else None
+              if vref:
+                  assert vref in versions, f"Missing version.ref '{vref}' for library '{alias}'"
+
+          for alias, spec in plugins.items():
+              assert isinstance(spec, dict) and "id" in spec, f"Invalid plugin '{alias}': {spec}"
+              vref = spec.get("version", {}).get("ref") if isinstance(spec.get("version"), dict) else None
+              if vref:
+                  assert vref in versions, f"Missing version.ref '{vref}' for plugin '{alias}'"
+
+          lib_keys = {k.replace("-", ".") for k in libraries}
+          plugin_keys = {k.replace("-", ".") for k in plugins}
+          for kts in glob.glob("android-project/**/*.kts", recursive=True):
+              if "third_party" in kts or "/build/" in kts:
+                  continue
+              text = open(kts, encoding="utf-8").read()
+              for m in re.finditer(r"libs\\.plugins\\.([A-Za-z0-9_.]+)", text):
+                  assert m.group(1) in plugin_keys, f"{kts}: unresolved libs.plugins.{m.group(1)}"
+              for m in re.finditer(r"libs\\.(?!plugins\\.)([A-Za-z0-9_.]+)", text):
+                  assert m.group(1) in lib_keys, f"{kts}: unresolved libs.{m.group(1)}"
+
+          print(f"OK: validated {len(versions)} versions, {len(libraries)} libraries, {len(plugins)} plugins.")
+          PY
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify JDK 17 and install Android SDK 35, NDK 25.2.9519653, and CMake 3.31.1
+      - name: Configure Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: 'platform-tools'
+
+      - name: Accept Android SDK licenses non-interactively
         shell: bash
         run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
           SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" \\
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER_BIN="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          test -x "$SDKMANAGER_BIN"
+          echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
+          set +o pipefail
+          yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
+          LICENSE_EXIT="\${PIPESTATUS[1]}"
+          printf 'n\\n' | "$SDKMANAGER_BIN" --licenses > /tmp/preflight-license-verify.txt 2>&1
+          VERIFY_EXIT="\${PIPESTATUS[1]}"
+          set -o pipefail
+
+          cat /tmp/preflight-license-verify.txt | tee -a "$LOG_FILE"
+          if [ "$LICENSE_EXIT" -ne 0 ] || [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/preflight-license-verify.txt; then
+            echo "ERROR: Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+      - name: Install Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
+          "$SDKMANAGER_BIN" \\
             "platform-tools" \\
             "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" \\
             "build-tools;\${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \\
             "ndk;\${{ env.ANDROID_NDK_VERSION }}" \\
-            "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" 2>&1 | tee -a "android-project/build-logs/build-\${{ matrix.abi }}.log"
+            "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
 
-      - name: Ensure official Play! source and all 14 recursive submodules
+      - name: Initialize Play! source for CMake configuration checks
         shell: bash
         working-directory: android-project
         run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
           chmod +x scripts/setup_play_submodule.sh
-          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "build-logs/build-\${{ matrix.abi }}.log"
+          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
-      - name: Verify Gradle modules and build libPlay.so + APK (\${{ matrix.abi }})
+      - name: Verify Gradle configuration, module inclusion, and dependencies
         shell: bash
         working-directory: android-project
         run: |
           set -euo pipefail
-          gradle projects --no-daemon 2>&1 | tee -a "build-logs/build-\${{ matrix.abi }}.log"
-          gradle "\${{ matrix.gradle_task }}" \\
-            -PplayNdkVersion="\${{ env.ANDROID_NDK_VERSION }}" \\
-            --no-daemon --stacktrace --info 2>&1 | tee -a "build-logs/build-\${{ matrix.abi }}.log"
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
 
-      - name: Verify APK contains \${{ matrix.abi }}/libPlay.so and assets/GameConfig.xml
+          echo "--- Gradle Toolchain & Projects ---" | tee -a "$LOG_FILE"
+          gradle --version 2>&1 | tee -a "$LOG_FILE"
+          gradle projects --no-daemon 2>&1 | tee /tmp/gradle-projects.txt | tee -a "$LOG_FILE"
+          for mod in ":app" ":emulator-api" ":emulator-ndk-bridge" ":apk-packager"; do
+            grep -q "$mod" /tmp/gradle-projects.txt
+          done
+
+          echo "--- Verifying Dependency Resolution (ARM64 & ARM32) ---" | tee -a "$LOG_FILE"
+          gradle :app:dependencies --configuration arm64ReleaseRuntimeClasspath --no-daemon 2>&1 | tee -a "$LOG_FILE" >/dev/null
+          gradle :app:dependencies --configuration arm32ReleaseRuntimeClasspath --no-daemon 2>&1 | tee -a "$LOG_FILE" >/dev/null
+
+          echo "--- Verifying Native & Packaging Tasks Exist ---" | tee -a "$LOG_FILE"
+          gradle :app:tasks --all --no-daemon 2>&1 | tee /tmp/app-tasks.txt >> "$LOG_FILE"
+          gradle :emulator-ndk-bridge:tasks --all --no-daemon 2>&1 | tee /tmp/bridge-tasks.txt >> "$LOG_FILE"
+
+          grep -Eq '(^|[[:space:]])assembleArm64Release([[:space:]]|$)' /tmp/app-tasks.txt
+          grep -Eq '(^|[[:space:]])assembleArm32Release([[:space:]]|$)' /tmp/app-tasks.txt
+          grep -Eq '(^|[[:space:]])syncPlayJavaSources([[:space:]]|$)' /tmp/bridge-tasks.txt
+          grep -Eq '(^|[[:space:]])copyPlayGameConfig([[:space:]]|$)' /tmp/bridge-tasks.txt
+          grep -Eq 'externalNativeBuildArm64Release' /tmp/bridge-tasks.txt
+          grep -Eq 'externalNativeBuildArm32Release' /tmp/bridge-tasks.txt
+
+      - name: Run JVM Unit Tests (:emulator-api:test, :apk-packager:test)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
+          gradle :emulator-api:test :apk-packager:test --no-daemon --info 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Upload preflight log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-preflight
+          path: build-logs/preflight.log
+          if-no-files-found: warn
+
+  build_arm64:
+    name: Build Android ARM64 (arm64-v8a)
+    needs: preflight
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Create build-logs directory
+        shell: bash
+        run: |
+          mkdir -p build-logs android-project/dist
+          {
+            echo "=== PS2-to-APK Build Log (arm64-v8a) ==="
+            echo "Timestamp (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Commit: \${GITHUB_SHA}"
+          } > "\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: 'platform-tools'
+
+      - name: Accept Android SDK licenses non-interactively
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER_BIN="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          test -x "$SDKMANAGER_BIN"
+          echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
+          set +o pipefail
+          yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
+          LICENSE_EXIT="\${PIPESTATUS[1]}"
+          printf 'n\\n' | "$SDKMANAGER_BIN" --licenses > /tmp/arm64-license-verify.txt 2>&1
+          VERIFY_EXIT="\${PIPESTATUS[1]}"
+          set -o pipefail
+
+          cat /tmp/arm64-license-verify.txt | tee -a "$LOG_FILE"
+          if [ "$LICENSE_EXIT" -ne 0 ] || [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm64-license-verify.txt; then
+            echo "ERROR: Required Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+      - name: Install Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          "$SDKMANAGER_BIN" \\
+            "platform-tools" \\
+            "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" \\
+            "build-tools;\${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \\
+            "ndk;\${{ env.ANDROID_NDK_VERSION }}" \\
+            "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Initialize official Play! repository and 14 recursive submodules
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          chmod +x scripts/setup_play_submodule.sh
+          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build ARM64 Release APK (:app:assembleArm64Release)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          gradle :app:assembleArm64Release \\
+            -PplayNdkVersion="\${{ env.ANDROID_NDK_VERSION }}" \\
+            --no-daemon --stacktrace --info 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Align, sign, and verify ARM64 APK + libPlay.so ELF/JNI
+        id: verify_apk
         if: success()
         shell: bash
         working-directory: android-project
         run: |
-          APK_FILE=$(ls -1 \${{ matrix.apk_glob }} | head -n 1)
-          unzip -l "$APK_FILE" | tee -a "build-logs/build-\${{ matrix.abi }}.log"
-          unzip -l "$APK_FILE" | grep -q "lib/\${{ matrix.abi }}/libPlay.so"
-          unzip -l "$APK_FILE" | grep -q "assets/GameConfig.xml"
-          ! unzip -l "$APK_FILE" | grep -q "lib/\${{ matrix.unexpected_abi }}/libPlay.so"
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/\${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+          RAW_APK=$(find app/build/outputs/apk/arm64/release -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+          test -f "$RAW_APK"
 
-      - name: Upload build log (\${{ matrix.abi }})
+          KEYSTORE_PATH="/tmp/ps2-ci-release-arm64.p12"
+          KEY_PASS="$(openssl rand -hex 24)"
+          rm -f "$KEYSTORE_PATH"
+          keytool -genkeypair -v -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass "$KEY_PASS" -keypass "$KEY_PASS" -alias ps2apkbuilder -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US" >> "$LOG_FILE" 2>&1
+
+          ALIGNED_APK="/tmp/ps2-apk-builder-arm64-v8a-aligned.apk"
+          FINAL_APK="\${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-arm64-v8a.apk"
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK"
+          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK" 2>&1 | tee -a "$LOG_FILE"
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > /tmp/arm64-badging.txt
+          grep -q "package: name='com.ps2apkbuilder.app.arm64'" /tmp/arm64-badging.txt
+          grep -q "native-code: 'arm64-v8a'" /tmp/arm64-badging.txt
+          grep -q "application-icon" /tmp/arm64-badging.txt
+          grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm64-badging.txt
+          unzip -l "$FINAL_APK" > /tmp/arm64-apk-contents.txt
+          grep -q "classes.dex" /tmp/arm64-apk-contents.txt
+          grep -q "resources.arsc" /tmp/arm64-apk-contents.txt
+          grep -qE 'res/(mipmap-anydpi-v26/ic_launcher\\.xml|.*ic_launcher)' /tmp/arm64-apk-contents.txt
+          grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm64-apk-contents.txt
+          grep -q "assets/GameConfig.xml" /tmp/arm64-apk-contents.txt
+          ! grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm64-apk-contents.txt
+
+          mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a"
+          SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a/libPlay.so"
+          unzip -p "$FINAL_APK" "lib/arm64-v8a/libPlay.so" > "$SO_PATH"
+          readelf -h "$SO_PATH" > /tmp/arm64-elf-header.txt
+          readelf --dyn-syms -W "$SO_PATH" > /tmp/arm64-elf-dynsyms.txt
+          grep -qE 'Class:[[:space:]]+ELF64' /tmp/arm64-elf-header.txt
+          grep -qE 'Type:[[:space:]]+DYN' /tmp/arm64-elf-header.txt
+          grep -qE 'Machine:[[:space:]]+AArch64' /tmp/arm64-elf-header.txt
+          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_StatsManager_getFrames; do
+            grep -Eq "FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]]|$)" /tmp/arm64-elf-dynsyms.txt
+          done
+
+          echo "apk_exists=true" >> "$GITHUB_OUTPUT"
+          echo "apk_path=android-project/dist/ps2-apk-builder-arm64-v8a.apk" >> "$GITHUB_OUTPUT"
+          echo "so_path=build-logs/verified-libs/arm64-v8a/libPlay.so" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ARM64 build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-\${{ matrix.abi }}
-          path: android-project/build-logs/build-\${{ matrix.abi }}.log
+          name: build-log-arm64-v8a
+          path: build-logs/build-arm64-v8a.log
+          if-no-files-found: warn
 
-      - name: Upload APK artifact (\${{ matrix.abi }})
-        if: success()
+      - name: Upload ARM64 APK artifact
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps2-apk-builder-\${{ matrix.abi }}-debug
-          path: android-project/\${{ matrix.apk_glob }}`,
+          name: ps2-apk-builder-arm64-v8a
+          path: \${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Upload verified ARM64 libPlay.so
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libPlay-arm64-v8a
+          path: \${{ steps.verify_apk.outputs.so_path }}
+          if-no-files-found: error
+
+  build_arm32:
+    name: Build Android ARM32 (armeabi-v7a)
+    needs: preflight
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Create build-logs directory
+        shell: bash
+        run: |
+          mkdir -p build-logs android-project/dist
+          {
+            echo "=== PS2-to-APK Build Log (armeabi-v7a) ==="
+            echo "Timestamp (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Commit: \${GITHUB_SHA}"
+          } > "\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: 'platform-tools'
+
+      - name: Accept Android SDK licenses non-interactively
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER_BIN="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          test -x "$SDKMANAGER_BIN"
+          echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
+          set +o pipefail
+          yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
+          LICENSE_EXIT="\${PIPESTATUS[1]}"
+          printf 'n\\n' | "$SDKMANAGER_BIN" --licenses > /tmp/arm32-license-verify.txt 2>&1
+          VERIFY_EXIT="\${PIPESTATUS[1]}"
+          set -o pipefail
+
+          cat /tmp/arm32-license-verify.txt | tee -a "$LOG_FILE"
+          if [ "$LICENSE_EXIT" -ne 0 ] || [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm32-license-verify.txt; then
+            echo "ERROR: Required Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+      - name: Install Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          "$SDKMANAGER_BIN" \\
+            "platform-tools" \\
+            "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" \\
+            "build-tools;\${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \\
+            "ndk;\${{ env.ANDROID_NDK_VERSION }}" \\
+            "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Initialize official Play! repository and 14 recursive submodules
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          chmod +x scripts/setup_play_submodule.sh
+          ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build ARM32 Release APK (:app:assembleArm32Release)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          gradle :app:assembleArm32Release \\
+            -PplayNdkVersion="\${{ env.ANDROID_NDK_VERSION }}" \\
+            --no-daemon --stacktrace --info 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Align, sign, and verify ARM32 APK + libPlay.so ELF/JNI
+        id: verify_apk
+        if: success()
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/\${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+          RAW_APK=$(find app/build/outputs/apk/arm32/release -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
+          test -f "$RAW_APK"
+
+          KEYSTORE_PATH="/tmp/ps2-ci-release-arm32.p12"
+          KEY_PASS="$(openssl rand -hex 24)"
+          rm -f "$KEYSTORE_PATH"
+          keytool -genkeypair -v -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass "$KEY_PASS" -keypass "$KEY_PASS" -alias ps2apkbuilder -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US" >> "$LOG_FILE" 2>&1
+
+          ALIGNED_APK="/tmp/ps2-apk-builder-armeabi-v7a-aligned.apk"
+          FINAL_APK="\${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-armeabi-v7a.apk"
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK"
+          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK" 2>&1 | tee -a "$LOG_FILE"
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > /tmp/arm32-badging.txt
+          grep -q "package: name='com.ps2apkbuilder.app.arm32'" /tmp/arm32-badging.txt
+          grep -q "native-code: 'armeabi-v7a'" /tmp/arm32-badging.txt
+          grep -q "application-icon" /tmp/arm32-badging.txt
+          grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm32-badging.txt
+          unzip -l "$FINAL_APK" > /tmp/arm32-apk-contents.txt
+          grep -q "classes.dex" /tmp/arm32-apk-contents.txt
+          grep -q "resources.arsc" /tmp/arm32-apk-contents.txt
+          grep -qE 'res/(mipmap-anydpi-v26/ic_launcher\\.xml|.*ic_launcher)' /tmp/arm32-apk-contents.txt
+          grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm32-apk-contents.txt
+          grep -q "assets/GameConfig.xml" /tmp/arm32-apk-contents.txt
+          ! grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm32-apk-contents.txt
+
+          mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a"
+          SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a/libPlay.so"
+          unzip -p "$FINAL_APK" "lib/armeabi-v7a/libPlay.so" > "$SO_PATH"
+          readelf -h "$SO_PATH" > /tmp/arm32-elf-header.txt
+          readelf --dyn-syms -W "$SO_PATH" > /tmp/arm32-elf-dynsyms.txt
+          grep -qE 'Class:[[:space:]]+ELF32' /tmp/arm32-elf-header.txt
+          grep -qE 'Type:[[:space:]]+DYN' /tmp/arm32-elf-header.txt
+          grep -qE 'Machine:[[:space:]]+ARM' /tmp/arm32-elf-header.txt
+          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_StatsManager_getFrames; do
+            grep -Eq "FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]]|$)" /tmp/arm32-elf-dynsyms.txt
+          done
+
+          echo "apk_exists=true" >> "$GITHUB_OUTPUT"
+          echo "apk_path=android-project/dist/ps2-apk-builder-armeabi-v7a.apk" >> "$GITHUB_OUTPUT"
+          echo "so_path=build-logs/verified-libs/armeabi-v7a/libPlay.so" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ARM32 build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-armeabi-v7a
+          path: build-logs/build-armeabi-v7a.log
+          if-no-files-found: warn
+
+      - name: Upload ARM32 APK artifact
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-apk-builder-armeabi-v7a
+          path: \${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Upload verified ARM32 libPlay.so
+        if: success() && steps.verify_apk.outputs.apk_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libPlay-armeabi-v7a
+          path: \${{ steps.verify_apk.outputs.so_path }}
+          if-no-files-found: error`,
     },
     {
       path: 'THIRD_PARTY_NOTICES.md',
@@ -377,6 +810,21 @@ echo "Verify ARM32 separately: gradle :app:assembleArm32Debug"`,
     alias(libs.plugins.kotlin.compose)
 }
 
+val releaseStoreFileProp = (project.findProperty("PS2_RELEASE_STORE_FILE") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("PS2_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+val releaseStorePasswordProp = (project.findProperty("PS2_RELEASE_STORE_PASSWORD") as? String)
+    ?: System.getenv("PS2_RELEASE_STORE_PASSWORD")
+val releaseKeyAliasProp = (project.findProperty("PS2_RELEASE_KEY_ALIAS") as? String)
+    ?: System.getenv("PS2_RELEASE_KEY_ALIAS")
+val releaseKeyPasswordProp = (project.findProperty("PS2_RELEASE_KEY_PASSWORD") as? String)
+    ?: System.getenv("PS2_RELEASE_KEY_PASSWORD")
+
+val hasReleaseSigning = releaseStoreFileProp != null &&
+    file(releaseStoreFileProp).isFile &&
+    !releaseStorePasswordProp.isNullOrEmpty() &&
+    !releaseKeyAliasProp.isNullOrEmpty() &&
+    !releaseKeyPasswordProp.isNullOrEmpty()
+
 android {
     namespace = "com.ps2apkbuilder.app"
     compileSdk = 35
@@ -388,6 +836,20 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFileProp!!)
+                storePassword = releaseStorePasswordProp
+                keyAlias = releaseKeyAliasProp
+                keyPassword = releaseKeyPasswordProp
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     flavorDimensions += "abi"
@@ -413,6 +875,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -1385,11 +1850,11 @@ class PlayGameActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (surfaceCreated) engineAdapter.resume()
+        if (surfaceCreated && vmBooted) engineAdapter.resume()
     }
 
     override fun onPause() {
-        if (surfaceCreated) engineAdapter.pause()
+        if (surfaceCreated && vmBooted) engineAdapter.pause()
         super.onPause()
     }
 }`,
@@ -1580,6 +2045,7 @@ private fun AnalogTouchStick(label: String, onAxisChanged: (Float, Float) -> Uni
 android {
     namespace = "com.ps2apkbuilder.emulator.api"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -1590,6 +2056,7 @@ android {
 
 dependencies {
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }`,
     },
     {
@@ -1882,6 +2349,7 @@ val syncPlayJavaSources by tasks.registering(Sync::class) {
 android {
     namespace = "com.ps2apkbuilder.emulator.ndk"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
     ndkVersion = playNdkVersion
 
     buildFeatures {
@@ -2181,6 +2649,8 @@ class NativePs2EngineAdapter(private val context: Context) : Ps2EmulatorEngine {
             NativeInterop.setContentResolver(context.contentResolver)
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWFPS, false)
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWVIRTUALPAD, true)
+            SettingsManager.registerPreferenceBoolean("audio.enableoutput", true)
+            SettingsManager.registerPreferenceInteger("video.gshandler", 0)
             if (!NativeInterop.isVirtualMachineCreated()) NativeInterop.createVirtualMachine()
             if (BootablesInterop.IsBootableExecutablePath(isoUriString)) NativeInterop.loadElf(isoUriString)
             else NativeInterop.bootDiskImage(isoUriString)
@@ -2214,6 +2684,7 @@ class NativePs2EngineAdapter(private val context: Context) : Ps2EmulatorEngine {
 android {
     namespace = "com.ps2apkbuilder.packager"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -2225,6 +2696,7 @@ android {
 dependencies {
     api(project(":emulator-api"))
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }`,
     },
     {
@@ -2318,7 +2790,7 @@ class ApkBuildPipeline(
             emit(BuildSnapshot(stages, ApkBuildOutcome.Failed(
                 BuildStageId.VERIFY_NATIVE_ENGINE_LIBS,
                 nativeResult.exceptionOrNull()?.message ?: "Missing libPlay.so",
-                "Compile libPlay.so via ./gradlew :app:assembleArm64Debug / :app:assembleArm32Debug using Android NDK and CMake 3.31.1."
+                "Compile libPlay.so via gradle :app:assembleArm64Release / :app:assembleArm32Release using Android NDK and CMake 3.31.1."
             )))
             return@flow
         }

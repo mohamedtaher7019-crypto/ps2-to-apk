@@ -69,6 +69,8 @@ jobs:
           lib_keys = {k.replace("-", ".") for k in libraries}
           plugin_keys = {k.replace("-", ".") for k in plugins}
           for kts in glob.glob("android-project/**/*.kts", recursive=True):
+              if "third_party" in kts or "/build/" in kts:
+                  continue
               text = open(kts, encoding="utf-8").read()
               for m in re.finditer(r"libs\.plugins\.([A-Za-z0-9_.]+)", text):
                   assert m.group(1) in plugin_keys, f"{kts}: unresolved libs.plugins.{m.group(1)}"
@@ -151,21 +153,20 @@ jobs:
           set -euo pipefail
           LOG_FILE="${GITHUB_WORKSPACE}/build-logs/preflight.log"
 
-          echo "--- Gradle Projects ---" | tee -a "$LOG_FILE"
-          gradle projects --no-daemon > /tmp/gradle-projects.txt 2>&1
-          cat /tmp/gradle-projects.txt | tee -a "$LOG_FILE"
+          echo "--- Gradle Toolchain & Projects ---" | tee -a "$LOG_FILE"
+          gradle --version 2>&1 | tee -a "$LOG_FILE"
+          gradle projects --no-daemon 2>&1 | tee /tmp/gradle-projects.txt | tee -a "$LOG_FILE"
           for mod in ":app" ":emulator-api" ":emulator-ndk-bridge" ":apk-packager"; do
             grep -q "$mod" /tmp/gradle-projects.txt
           done
 
           echo "--- Verifying Dependency Resolution (ARM64 & ARM32) ---" | tee -a "$LOG_FILE"
-          gradle :app:dependencies --configuration arm64ReleaseRuntimeClasspath --no-daemon >> "$LOG_FILE" 2>&1
-          gradle :app:dependencies --configuration arm32ReleaseRuntimeClasspath --no-daemon >> "$LOG_FILE" 2>&1
+          gradle :app:dependencies --configuration arm64ReleaseRuntimeClasspath --no-daemon 2>&1 | tee -a "$LOG_FILE" >/dev/null
+          gradle :app:dependencies --configuration arm32ReleaseRuntimeClasspath --no-daemon 2>&1 | tee -a "$LOG_FILE" >/dev/null
 
           echo "--- Verifying Native & Packaging Tasks Exist ---" | tee -a "$LOG_FILE"
-          gradle :app:tasks --all --no-daemon > /tmp/app-tasks.txt 2>&1
-          gradle :emulator-ndk-bridge:tasks --all --no-daemon > /tmp/bridge-tasks.txt 2>&1
-          cat /tmp/app-tasks.txt /tmp/bridge-tasks.txt >> "$LOG_FILE"
+          gradle :app:tasks --all --no-daemon 2>&1 | tee /tmp/app-tasks.txt >> "$LOG_FILE"
+          gradle :emulator-ndk-bridge:tasks --all --no-daemon 2>&1 | tee /tmp/bridge-tasks.txt >> "$LOG_FILE"
 
           grep -Eq '(^|[[:space:]])assembleArm64Release([[:space:]]|$)' /tmp/app-tasks.txt
           grep -Eq '(^|[[:space:]])assembleArm32Release([[:space:]]|$)' /tmp/app-tasks.txt

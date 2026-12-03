@@ -178,7 +178,7 @@ class ApkBuildPipeline(
                     ApkBuildOutcome.Failed(
                         failedStage = BuildStageId.VERIFY_NATIVE_ENGINE_LIBS,
                         reason = err,
-                        remediation = "Compile libPlay.so from third_party/Play- via ./gradlew :app:assembleArm64Debug / :app:assembleArm32Debug using Android NDK and CMake 3.31.1."
+                        remediation = "Compile libPlay.so from third_party/Play- via gradle :app:assembleArm64Release / :app:assembleArm32Release using Android NDK and CMake 3.31.1."
                     )
                 )
             )
