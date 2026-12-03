@@ -165,11 +165,13 @@ class NativePs2EngineAdapter(
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWFPS, false)
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWVIRTUALPAD, true)
             SettingsManager.registerPreferenceBoolean("audio.enableoutput", true)
-            SettingsManager.registerPreferenceInteger("video.gshandler", 0)
 
             if (!NativeInterop.isVirtualMachineCreated()) {
                 NativeInterop.createVirtualMachine()
             }
+
+            SettingsManager.setPreferenceInteger("video.gshandler", 0)
+            SettingsManager.save()
 
             if (BootablesInterop.IsBootableExecutablePath(isoUriString)) {
                 NativeInterop.loadElf(isoUriString)
@@ -233,9 +235,25 @@ class NativePs2EngineAdapter(
         )
     }
 
+    fun getPreferenceBoolean(name: String): Boolean =
+        if (PlayCoreLoader.ensureLoaded()) SettingsManager.getPreferenceBoolean(name) else false
+
     fun setPreferenceBoolean(name: String, value: Boolean) {
         if (PlayCoreLoader.ensureLoaded()) {
             SettingsManager.setPreferenceBoolean(name, value)
+            SettingsManager.save()
+            if (NativeInterop.isVirtualMachineCreated()) {
+                NativeInterop.notifyPreferencesChanged()
+            }
+        }
+    }
+
+    fun getPreferenceInteger(name: String): Int =
+        if (PlayCoreLoader.ensureLoaded()) SettingsManager.getPreferenceInteger(name) else 0
+
+    fun setPreferenceInteger(name: String, value: Int) {
+        if (PlayCoreLoader.ensureLoaded()) {
+            SettingsManager.setPreferenceInteger(name, value)
             SettingsManager.save()
             if (NativeInterop.isVirtualMachineCreated()) {
                 NativeInterop.notifyPreferencesChanged()

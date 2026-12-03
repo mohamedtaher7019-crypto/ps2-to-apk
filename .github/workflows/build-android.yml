@@ -175,6 +175,19 @@ jobs:
           grep -Eq 'externalNativeBuildArm64Release' /tmp/bridge-tasks.txt
           grep -Eq 'externalNativeBuildArm32Release' /tmp/bridge-tasks.txt
 
+      - name: Compile Kotlin for :emulator-ndk-bridge and :app (ARM64 & ARM32)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="${GITHUB_WORKSPACE}/build-logs/preflight.log"
+          gradle \
+            :emulator-ndk-bridge:compileArm64ReleaseKotlin \
+            :emulator-ndk-bridge:compileArm32ReleaseKotlin \
+            :app:compileArm64ReleaseKotlin \
+            :app:compileArm32ReleaseKotlin \
+            --no-daemon --stacktrace --info 2>&1 | tee -a "$LOG_FILE"
+
       - name: Run JVM Unit Tests (:emulator-api:test, :apk-packager:test)
         shell: bash
         working-directory: android-project

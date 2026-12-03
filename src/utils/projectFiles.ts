@@ -343,6 +343,19 @@ jobs:
           grep -Eq 'externalNativeBuildArm64Release' /tmp/bridge-tasks.txt
           grep -Eq 'externalNativeBuildArm32Release' /tmp/bridge-tasks.txt
 
+      - name: Compile Kotlin for :emulator-ndk-bridge and :app (ARM64 & ARM32)
+        shell: bash
+        working-directory: android-project
+        run: |
+          set -euo pipefail
+          LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/preflight.log"
+          gradle \\
+            :emulator-ndk-bridge:compileArm64ReleaseKotlin \\
+            :emulator-ndk-bridge:compileArm32ReleaseKotlin \\
+            :app:compileArm64ReleaseKotlin \\
+            :app:compileArm32ReleaseKotlin \\
+            --no-daemon --stacktrace --info 2>&1 | tee -a "$LOG_FILE"
+
       - name: Run JVM Unit Tests (:emulator-api:test, :apk-packager:test)
         shell: bash
         working-directory: android-project
@@ -2650,8 +2663,9 @@ class NativePs2EngineAdapter(private val context: Context) : Ps2EmulatorEngine {
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWFPS, false)
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWVIRTUALPAD, true)
             SettingsManager.registerPreferenceBoolean("audio.enableoutput", true)
-            SettingsManager.registerPreferenceInteger("video.gshandler", 0)
             if (!NativeInterop.isVirtualMachineCreated()) NativeInterop.createVirtualMachine()
+            SettingsManager.setPreferenceInteger("video.gshandler", 0)
+            SettingsManager.save()
             if (BootablesInterop.IsBootableExecutablePath(isoUriString)) NativeInterop.loadElf(isoUriString)
             else NativeInterop.bootDiskImage(isoUriString)
         }
