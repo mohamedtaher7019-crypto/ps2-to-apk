@@ -291,7 +291,7 @@ fun ProjectConfigScreen(
                                 Text(text = abi.displayName, style = MaterialTheme.typography.bodyMedium)
                             }
                             Text(
-                                text = String.format(strings.abiBitnessTemplate, abi.bitness),
+                                text = String.format(Locale.US, strings.abiBitnessTemplate, abi.bitness),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
