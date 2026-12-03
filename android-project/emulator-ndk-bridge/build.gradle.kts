@@ -7,11 +7,29 @@ plugins {
 
 val playRootDir = file("../third_party/Play-")
 val generatedPlayAssetsDir = layout.buildDirectory.dir("generated/playAssets")
+val generatedPlayJavaDir = layout.buildDirectory.dir("generated/playJava")
 val playNdkVersion = (project.findProperty("playNdkVersion") as? String) ?: "25.2.9519653"
 
 val copyPlayGameConfig by tasks.registering(Copy::class) {
     from(File(playRootDir, "GameConfig.xml"))
     into(generatedPlayAssetsDir)
+}
+
+val syncPlayJavaSources by tasks.registering(Sync::class) {
+    includeEmptyDirs = false
+    from(File(playRootDir, "Source/ui_android/java")) {
+        include(
+            "com/virtualapplications/play/Bootable.java",
+            "com/virtualapplications/play/BootablesInterop.java",
+            "com/virtualapplications/play/Constants.java",
+            "com/virtualapplications/play/InputManager.java",
+            "com/virtualapplications/play/InputManagerConstants.java",
+            "com/virtualapplications/play/NativeInterop.java",
+            "com/virtualapplications/play/SettingsManager.java",
+            "com/virtualapplications/play/StatsManager.java"
+        )
+    }
+    into(generatedPlayJavaDir)
 }
 
 android {
@@ -65,19 +83,7 @@ android {
 
     sourceSets {
         named("main") {
-            java {
-                srcDir(File(playRootDir, "Source/ui_android/java"))
-                include(
-                    "com/virtualapplications/play/Bootable.java",
-                    "com/virtualapplications/play/BootablesInterop.java",
-                    "com/virtualapplications/play/Constants.java",
-                    "com/virtualapplications/play/InputManager.java",
-                    "com/virtualapplications/play/InputManagerConstants.java",
-                    "com/virtualapplications/play/NativeInterop.java",
-                    "com/virtualapplications/play/SettingsManager.java",
-                    "com/virtualapplications/play/StatsManager.java"
-                )
-            }
+            java.srcDir(generatedPlayJavaDir)
             assets.srcDir(generatedPlayAssetsDir)
         }
     }
@@ -101,7 +107,13 @@ android {
 
 afterEvaluate {
     tasks.named("preBuild") {
-        dependsOn(copyPlayGameConfig)
+        dependsOn(copyPlayGameConfig, syncPlayJavaSources)
+    }
+    tasks.matching {
+        it.name.startsWith("compile") &&
+            (it.name.endsWith("JavaWithJavac") || it.name.endsWith("Kotlin"))
+    }.configureEach {
+        dependsOn(syncPlayJavaSources)
     }
 }
 
