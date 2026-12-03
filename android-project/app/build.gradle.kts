@@ -4,9 +4,25 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val releaseStoreFileProp = (project.findProperty("PS2_RELEASE_STORE_FILE") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("PS2_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+val releaseStorePasswordProp = (project.findProperty("PS2_RELEASE_STORE_PASSWORD") as? String)
+    ?: System.getenv("PS2_RELEASE_STORE_PASSWORD")
+val releaseKeyAliasProp = (project.findProperty("PS2_RELEASE_KEY_ALIAS") as? String)
+    ?: System.getenv("PS2_RELEASE_KEY_ALIAS")
+val releaseKeyPasswordProp = (project.findProperty("PS2_RELEASE_KEY_PASSWORD") as? String)
+    ?: System.getenv("PS2_RELEASE_KEY_PASSWORD")
+
+val hasReleaseSigning = releaseStoreFileProp != null &&
+    file(releaseStoreFileProp).isFile &&
+    !releaseStorePasswordProp.isNullOrEmpty() &&
+    !releaseKeyAliasProp.isNullOrEmpty() &&
+    !releaseKeyPasswordProp.isNullOrEmpty()
+
 android {
     namespace = "com.ps2apkbuilder.app"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
 
     defaultConfig {
         applicationId = "com.ps2apkbuilder.app"
@@ -14,6 +30,20 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFileProp!!)
+                storePassword = releaseStorePasswordProp
+                keyAlias = releaseKeyAliasProp
+                keyPassword = releaseKeyPasswordProp
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     flavorDimensions += "abi"
@@ -43,6 +73,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -57,6 +90,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -86,6 +120,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.coil.compose)
 
     debugImplementation(libs.androidx.ui.tooling)

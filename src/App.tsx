@@ -23,12 +23,14 @@ import { ArchitectureView } from './components/ArchitectureView';
 import {
   ComposeDevicePreview,
   ComposeTab,
+  PreviewThemeMode,
 } from './components/ComposeDevicePreview';
 
 type WorkspaceSection = 'configure' | 'build' | 'files' | 'architecture';
 
 export default function App() {
   const [lang, setLang] = useState<AppLanguage>('en');
+  const [previewTheme, setPreviewTheme] = useState<PreviewThemeMode>('dark');
   const [section, setSection] = useState<WorkspaceSection>('configure');
   const [composeTab, setComposeTab] = useState<ComposeTab>('configure');
 
@@ -418,6 +420,10 @@ export default function App() {
               </div>
               <ComposeDevicePreview
                 t={t}
+                lang={lang}
+                onLangChange={setLang}
+                previewTheme={previewTheme}
+                onPreviewThemeChange={setPreviewTheme}
                 activeTab={composeTab}
                 onTabChange={handleComposeTabChange}
                 iso={iso}

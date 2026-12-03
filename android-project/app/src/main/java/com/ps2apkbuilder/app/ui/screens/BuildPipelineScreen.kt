@@ -30,12 +30,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.ps2apkbuilder.app.i18n.LocalAppStrings
 import com.ps2apkbuilder.app.runtime.PlayGameActivity
 import com.ps2apkbuilder.app.ui.model.BuilderUiState
 import com.ps2apkbuilder.emulator.api.EngineStatus
@@ -50,6 +54,7 @@ fun BuildPipelineScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     val isPlayReady = uiState.engineStatus is EngineStatus.Ready
     val progressValue = when (val outcome = uiState.buildOutcome) {
         is ApkBuildOutcome.Idle -> 0f
@@ -69,7 +74,7 @@ fun BuildPipelineScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = "APK Build Pipeline",
+            text = strings.buildHeadline,
             style = MaterialTheme.typography.headlineSmall
         )
 
@@ -85,20 +90,22 @@ fun BuildPipelineScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = uiState.gameName.ifBlank { "No Game Title Configured" },
+                    text = uiState.gameName.ifBlank { strings.noGameTitle },
                     style = MaterialTheme.typography.titleMedium
                 )
-                Text(
-                    text = uiState.packageName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = "ABIs: ${uiState.targetAbis.joinToString(", ") { it.abiName }}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = uiState.packageName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "${strings.abisPrefix}: ${uiState.targetAbis.joinToString(", ") { it.abiName }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
                 LinearProgressIndicator(
@@ -136,13 +143,13 @@ fun BuildPipelineScreen(
                         )
                         StepStatus.PASSED -> Icon(
                             imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = "Passed",
+                            contentDescription = strings.stagePassed,
                             tint = Color(0xFF22C55E),
                             modifier = Modifier.size(20.dp)
                         )
                         StepStatus.FAILED -> Icon(
                             imageVector = Icons.Outlined.ErrorOutline,
-                            contentDescription = "Failed",
+                            contentDescription = strings.stageFailed,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(20.dp)
                         )
@@ -150,11 +157,11 @@ fun BuildPipelineScreen(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stage.title,
+                            text = strings.stageTitle(stage.id, stage.title),
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = stage.detailMessage ?: stage.description,
+                            text = stage.detailMessage ?: strings.stageDescription(stage.id, stage.description),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (stage.status == StepStatus.FAILED) {
                                 MaterialTheme.colorScheme.error
@@ -170,7 +177,7 @@ fun BuildPipelineScreen(
         if (uiState.buildOutcome is ApkBuildOutcome.Failed) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF1F1215),
+                color = MaterialTheme.colorScheme.errorContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
             ) {
                 Column(
@@ -180,16 +187,17 @@ fun BuildPipelineScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Build Halted at ${uiState.buildOutcome.failedStage.name}",
+                        text = "${strings.buildHaltedPrefix} ${uiState.buildOutcome.failedStage.name}",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.error
                     )
                     Text(
                         text = uiState.buildOutcome.reason,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Text(
-                        text = "Next step: ${uiState.buildOutcome.remediation}",
+                        text = "${strings.nextStepPrefix}: ${uiState.buildOutcome.remediation}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -211,7 +219,7 @@ fun BuildPipelineScreen(
             ) {
                 Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Run Verification & Build")
+                Text(strings.runBuildBtn)
             }
 
             OutlinedButton(
@@ -219,7 +227,7 @@ fun BuildPipelineScreen(
                 modifier = Modifier.height(50.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Reset")
+                Text(strings.resetBtn)
             }
         }
 
@@ -242,8 +250,8 @@ fun BuildPipelineScreen(
             Icon(Icons.Outlined.SportsEsports, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                if (isPlayReady) "Launch Selected ISO in Play! Runtime"
-                else "Launch ISO Requires Compiled libPlay.so"
+                if (isPlayReady) strings.launchIsoReadyBtn
+                else strings.launchIsoMissingLibBtn
             )
         }
     }

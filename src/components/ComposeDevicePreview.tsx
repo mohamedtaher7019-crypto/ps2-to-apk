@@ -5,6 +5,7 @@ import {
   SlidersHorizontal,
   Hammer,
   Cpu,
+  Settings,
   CheckCircle2,
   AlertCircle,
   Clock,
@@ -12,13 +13,18 @@ import {
 } from 'lucide-react';
 import { formatBytes, IsoInspectionResult, validateAndroidPackageName } from '../utils/isoParser';
 import { BuildPipelineState } from '../utils/buildPipeline';
-import { Translations } from '../utils/i18n';
+import { AppLanguage, Translations } from '../utils/i18n';
 import { TargetAbi } from '../utils/projectFiles';
 
-export type ComposeTab = 'configure' | 'build' | 'engine';
+export type ComposeTab = 'configure' | 'build' | 'engine' | 'settings';
+export type PreviewThemeMode = 'dark' | 'light' | 'system';
 
 interface ComposeDevicePreviewProps {
   t: Translations;
+  lang: AppLanguage;
+  onLangChange: (lang: AppLanguage) => void;
+  previewTheme: PreviewThemeMode;
+  onPreviewThemeChange: (mode: PreviewThemeMode) => void;
   activeTab: ComposeTab;
   onTabChange: (tab: ComposeTab) => void;
   iso: IsoInspectionResult | null;
@@ -37,6 +43,10 @@ interface ComposeDevicePreviewProps {
 
 export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
   t,
+  lang,
+  onLangChange,
+  previewTheme,
+  onPreviewThemeChange,
   activeTab,
   onTabChange,
   iso,
@@ -52,6 +62,7 @@ export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
   onToggleAbi,
   onRunBuild,
 }) => {
+  const isLight = previewTheme === 'light';
   const packageError = validateAndroidPackageName(packageName);
   const canStartBuild =
     iso !== null &&
@@ -63,13 +74,40 @@ export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
   return (
     <div className="flex flex-col items-center">
       <div className="w-full max-w-[360px] rounded-[28px] border border-[#1E293B] bg-[#070A10] p-2.5">
-        <div className="flex h-[670px] flex-col overflow-hidden rounded-[22px] border border-[#1E293B]/80 bg-[#0B0F17]">
+        <div
+          className={`flex h-[670px] flex-col overflow-hidden rounded-[22px] border ${
+            isLight
+              ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A]'
+              : 'border-[#1E293B]/80 bg-[#0B0F17] text-[#F8FAFC]'
+          }`}
+        >
           {/* Android TopAppBar */}
-          <div className="flex items-center justify-between border-b border-[#1E293B] bg-[#0B0F17] px-4 py-3.5">
-            <span className="text-[15px] font-semibold tracking-tight text-[#F8FAFC]">
+          <div
+            className={`flex items-center justify-between border-b px-4 py-3.5 ${
+              isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#1E293B] bg-[#0B0F17]'
+            }`}
+          >
+            <span
+              className={`text-[15px] font-semibold tracking-tight ${
+                isLight ? 'text-[#0F172A]' : 'text-[#F8FAFC]'
+              }`}
+            >
               {t.brandTitle}
             </span>
-            <span dir="ltr" className="font-mono text-[11px] text-[#64748B]">Compose M3</span>
+            <button
+              type="button"
+              onClick={() => onTabChange('settings')}
+              aria-label={t.navSettings}
+              className={`rounded-lg p-1.5 transition-colors ${
+                activeTab === 'settings'
+                  ? 'text-[#3B82F6]'
+                  : isLight
+                    ? 'text-[#475569] hover:text-[#0F172A]'
+                    : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
           </div>
 
           {/* Scrollable Screen Content */}
@@ -321,15 +359,108 @@ export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
                 ))}
               </div>
             )}
+            {activeTab === 'settings' && (
+              <div className="space-y-3">
+                <h3 className={`text-sm font-semibold ${isLight ? 'text-[#0F172A]' : 'text-[#F8FAFC]'}`}>
+                  {t.settingsTitle}
+                </h3>
+
+                <div
+                  className={`space-y-2 rounded-xl border p-3 ${
+                    isLight ? 'border-[#CBD5E1] bg-white' : 'border-[#1E293B] bg-[#111827]'
+                  }`}
+                >
+                  <div className="text-xs font-medium">{t.languageLabel}</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['en', 'ar'] as AppLanguage[]).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => onLangChange(code)}
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          lang === code
+                            ? 'border-[#3B82F6] bg-[#2563EB] text-white'
+                            : isLight
+                              ? 'border-[#CBD5E1] text-[#334155]'
+                              : 'border-[#334155] text-[#CBD5E1]'
+                        }`}
+                      >
+                        {code === 'en' ? 'English' : 'العربية'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div
+                  className={`space-y-2 rounded-xl border p-3 ${
+                    isLight ? 'border-[#CBD5E1] bg-white' : 'border-[#1E293B] bg-[#111827]'
+                  }`}
+                >
+                  <div className="text-xs font-medium">{t.appearanceLabel}</div>
+                  <div className="space-y-1.5">
+                    {(
+                      [
+                        ['dark', t.themeDark],
+                        ['light', t.themeLight],
+                        ['system', t.themeSystem],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => onPreviewThemeChange(mode)}
+                        className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs ${
+                          previewTheme === mode
+                            ? 'border-[#3B82F6] bg-[#2563EB]/15 font-semibold text-[#3B82F6]'
+                            : isLight
+                              ? 'border-[#E2E8F0] text-[#334155]'
+                              : 'border-[#1E293B] text-[#94A3B8]'
+                        }`}
+                      >
+                        <span>{label}</span>
+                        <span>{previewTheme === mode ? '✓' : ''}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div
+                  className={`space-y-1 rounded-xl border p-3 ${
+                    isLight ? 'border-[#CBD5E1] bg-white' : 'border-[#1E293B] bg-[#111827]'
+                  }`}
+                >
+                  <div className="text-xs font-medium">{t.aboutLabel}</div>
+                  <div dir="ltr" className="font-mono text-[10px] text-[#64748B]">
+                    v1.0.0 · Play! (jpd002/Play-)
+                  </div>
+                </div>
+
+                <div
+                  className={`space-y-1 rounded-xl border p-3 ${
+                    isLight ? 'border-[#CBD5E1] bg-white' : 'border-[#1E293B] bg-[#111827]'
+                  }`}
+                >
+                  <div className="text-xs font-medium">{t.systemInfoLabel}</div>
+                  <div dir="ltr" className="font-mono text-[10px] text-[#64748B]">
+                    ABIs: {targetAbis.join(', ') || 'arm64-v8a'}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Android NavigationBar */}
-          <div className="grid grid-cols-3 border-t border-[#1E293B] bg-[#111827]">
+          <div
+            className={`grid grid-cols-4 border-t ${
+              isLight ? 'border-[#E2E8F0] bg-white' : 'border-[#1E293B] bg-[#111827]'
+            }`}
+          >
             {(
               [
                 ['configure', t.navConfigure, SlidersHorizontal],
                 ['build', t.navBuild, Hammer],
                 ['engine', t.navArchitecture, Cpu],
+                ['settings', t.navSettings, Settings],
               ] as const
             ).map(([tabKey, label, IconComp]) => {
               const active = activeTab === tabKey;
@@ -339,11 +470,15 @@ export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
                   type="button"
                   onClick={() => onTabChange(tabKey)}
                   className={`flex min-h-[52px] flex-col items-center justify-center gap-1 text-[10px] font-medium transition-colors ${
-                    active ? 'text-[#60A5FA]' : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                    active
+                      ? 'text-[#3B82F6]'
+                      : isLight
+                        ? 'text-[#475569] hover:text-[#0F172A]'
+                        : 'text-[#94A3B8] hover:text-[#E2E8F0]'
                   }`}
                 >
                   <IconComp className="h-4 w-4" />
-                  <span>{label}</span>
+                  <span className="truncate max-w-[74px]">{label}</span>
                 </button>
               );
             })}

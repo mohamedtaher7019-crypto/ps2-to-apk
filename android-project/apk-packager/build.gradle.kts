@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.ps2apkbuilder.packager"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
 
     defaultConfig {
         minSdk = 26
@@ -25,4 +26,5 @@ android {
 dependencies {
     api(project(":emulator-api"))
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }

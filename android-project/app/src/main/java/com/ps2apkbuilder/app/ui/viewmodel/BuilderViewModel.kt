@@ -9,6 +9,11 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.ps2apkbuilder.app.i18n.appStringsFor
+import com.ps2apkbuilder.app.settings.AppLanguage
+import com.ps2apkbuilder.app.settings.AppThemeMode
+import com.ps2apkbuilder.app.settings.SettingsRepository
+import com.ps2apkbuilder.app.settings.UserSettings
 import com.ps2apkbuilder.app.ui.model.BuilderUiState
 import com.ps2apkbuilder.emulator.api.EmulatorAbi
 import com.ps2apkbuilder.emulator.api.IsoHeaderInspector
@@ -21,8 +26,10 @@ import com.ps2apkbuilder.packager.ApkBuildRequest
 import com.ps2apkbuilder.packager.ManifestTemplateGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,8 +46,18 @@ class BuilderViewModel(
         private const val KEY_ISO_URI = "preserved_iso_uri"
     }
 
+    private val settingsRepository = SettingsRepository(application)
+    val userSettings: StateFlow<UserSettings> = settingsRepository.settingsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserSettings()
+        )
+
     private val nativeAdapter = NativePs2EngineAdapter(application)
     private val emulatorEngine: Ps2EmulatorEngine = nativeAdapter
+    val compiledTargetAbi: String = nativeAdapter.compiledAbiName()
+
     private val buildPipeline = ApkBuildPipeline(
         emulatorEngine = emulatorEngine,
         verifyIsoReadable = { uri -> inspectIsoUri(uri) }
@@ -57,6 +74,27 @@ class BuilderViewModel(
     init {
         refreshEngineCapabilities()
         restorePreservedIsoReference()
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            settingsRepository.setLanguage(language)
+            _uiState.update { current ->
+                current.copy(
+                    packageNameError = if (current.packageNameError != null || current.packageName != "com.ps2game.") {
+                        validatePackage(current.packageName, language)
+                    } else {
+                        null
+                    }
+                )
+            }
+        }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            settingsRepository.setThemeMode(mode)
+        }
     }
 
     private fun restorePreservedIsoReference() {
@@ -86,6 +124,7 @@ class BuilderViewModel(
 
         viewModelScope.launch {
             val context = getApplication<Application>()
+            val strings = appStringsFor(userSettings.value.language)
             val hasPersistableGrant = try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
@@ -93,8 +132,9 @@ class BuilderViewModel(
                 )
                 true
             } catch (_: SecurityException) {
-                // Provider may only grant temporary URI permission for this session.
-                false
+                context.contentResolver.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission
+                }
             }
 
             val inspectionResult = inspectIsoUri(uri)
@@ -112,7 +152,7 @@ class BuilderViewModel(
 
                 val validationError = when {
                     !metadata.displayName.endsWith(".iso", ignoreCase = true) ->
-                        "Selected file '${metadata.displayName}' does not have an .iso extension."
+                        String.format(strings.invalidExtensionError, metadata.displayName)
                     !metadata.hasIso9660Signature -> metadata.validationDetail
                     !metadata.isPlayStation2Disc -> metadata.validationDetail
                     else -> null
@@ -133,19 +173,17 @@ class BuilderViewModel(
                         isoError = validationError,
                         gameName = nextGameName,
                         packageName = nextPackage,
-                        packageNameError = validatePackage(nextPackage)
+                        packageNameError = validatePackage(nextPackage, userSettings.value.language)
                     )
                 }
             }.onFailure { throwable ->
                 val errorMessage = when (throwable) {
-                    is SecurityException ->
-                        "Permission denied reading the selected ISO file. Please re-select the file via the system picker."
-                    is FileNotFoundException ->
-                        "The selected ISO file could not be found or was moved."
+                    is SecurityException -> strings.isoPermissionDeniedError
+                    is FileNotFoundException -> strings.isoNotFoundError
                     is IOException ->
-                        "I/O error reading ISO header: ${throwable.message ?: "unreadable stream"}."
+                        "${strings.isoIoErrorPrefix}: ${throwable.message ?: "unreadable stream"}."
                     else ->
-                        throwable.message ?: "Failed to inspect selected ISO file."
+                        throwable.message ?: strings.isoInspectFailedError
                 }
                 _uiState.update {
                     it.copy(
@@ -259,7 +297,7 @@ class BuilderViewModel(
         _uiState.update {
             it.copy(
                 packageName = value,
-                packageNameError = validatePackage(value)
+                packageNameError = validatePackage(value, userSettings.value.language)
             )
         }
     }
@@ -315,12 +353,13 @@ class BuilderViewModel(
         }
     }
 
-    private fun validatePackage(pkg: String): String? {
-        if (pkg.isBlank()) return "Package name is required"
+    private fun validatePackage(pkg: String, language: AppLanguage): String? {
+        val strings = appStringsFor(language)
+        if (pkg.isBlank()) return strings.packageRequiredError
         return if (ManifestTemplateGenerator.isValidPackageName(pkg)) {
             null
         } else {
-            "Use reverse-domain syntax (e.g. com.ps2game.title)"
+            strings.packageSyntaxError
         }
     }
 }

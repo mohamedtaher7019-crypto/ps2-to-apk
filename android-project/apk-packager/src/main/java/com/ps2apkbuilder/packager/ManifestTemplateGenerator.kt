@@ -33,10 +33,12 @@ object ManifestTemplateGenerator {
                 <application
                     android:label="$escapedName"
                     android:icon="@mipmap/ic_launcher"
+                    android:roundIcon="@mipmap/ic_launcher_round"
                     android:allowBackup="false"
                     android:allowNativeHeapPointerTagging="false"
                     android:hasFragileUserData="true"
                     android:extractNativeLibs="true"
+                    android:largeHeap="true"
                     android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
                     <meta-data
                         android:name="com.ps2apkbuilder.target_abis"

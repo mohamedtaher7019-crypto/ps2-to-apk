@@ -10,7 +10,10 @@
         android:allowNativeHeapPointerTagging="false"
         android:extractNativeLibs="true"
         android:hasFragileUserData="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.PS2ApkBuilder">
         <activity

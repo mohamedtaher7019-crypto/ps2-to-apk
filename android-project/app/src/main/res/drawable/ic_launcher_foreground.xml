@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer optical ISO disc body -->
+    <path
+        android:pathData="M54,25 A29,29 0 1,1 53.99,25 Z M54,43 A11,11 0 1,0 54.01,43 Z"
+        android:fillType="evenOdd">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="80"
+                android:endY="80"
+                android:startColor="#334155"
+                android:centerColor="#1E293B"
+                android:endColor="#0F172A" />
+        </aapt:attr>
+    </path>
+
+    <!-- Disc outer rim highlight -->
+    <path
+        android:pathData="M54,25 A29,29 0 1,1 53.99,25 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#475569"
+        android:fillColor="#00000000" />
+
+    <!-- Electric blue optical data track arcs (top-left & bottom-right) -->
+    <path
+        android:pathData="M33.5,39.5 A25,25 0 0,1 66.5,32.3"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#38BDF8"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M74.5,68.5 A25,25 0 0,1 41.5,75.7"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#3B82F6"
+        android:fillColor="#00000000" />
+
+    <!-- Inner sapphire APK build core hexagon -->
+    <path
+        android:pathData="M54,37 L68.7,45.5 L68.7,62.5 L54,71 L39.3,62.5 L39.3,45.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="40"
+                android:startY="38"
+                android:endX="68"
+                android:endY="70"
+                android:startColor="#3B82F6"
+                android:endColor="#1D4ED8" />
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M54,37 L68.7,45.5 L68.7,62.5 L54,71 L39.3,62.5 L39.3,45.5 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#93C5FD"
+        android:fillColor="#00000000" />
+
+    <!-- Forward Play / Compile triangle emblem -->
+    <path
+        android:pathData="M48.5,46.2 L62.8,54 L48.5,61.8 Z"
+        android:fillColor="#F8FAFC" />
+</vector>

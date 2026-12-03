@@ -6,6 +6,7 @@ export interface Translations {
   navBuild: string;
   navFiles: string;
   navArchitecture: string;
+  navSettings: string;
   exportProject: string;
   exporting: string;
   heroTitle: string;
@@ -87,6 +88,14 @@ export interface Translations {
   arm32NotesText: string;
   touchControllerTitle: string;
   touchControllerDesc: string;
+  settingsTitle: string;
+  languageLabel: string;
+  appearanceLabel: string;
+  themeDark: string;
+  themeLight: string;
+  themeSystem: string;
+  aboutLabel: string;
+  systemInfoLabel: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, Translations> = {
@@ -96,6 +105,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     navBuild: 'APK Build',
     navFiles: 'Project Files',
     navArchitecture: 'Architecture',
+    navSettings: 'Settings',
     exportProject: 'Export Project',
     exporting: 'Exporting...',
     heroTitle: 'PlayStation 2 ISO to Android APK Studio',
@@ -186,6 +196,14 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     touchControllerTitle: 'Touchscreen Controller & Direct ISO Boot',
     touchControllerDesc:
       'PlayGameActivity boots the selected SAF ISO URI via NativeInterop.bootDiskImage and renders PlayTouchControllerOverlay mapped 1:1 to InputManagerConstants (0..19).',
+    settingsTitle: 'Settings',
+    languageLabel: 'Language',
+    appearanceLabel: 'Appearance',
+    themeDark: 'Dark Mode',
+    themeLight: 'Light Mode',
+    themeSystem: 'System Default',
+    aboutLabel: 'About PS2 APK Builder',
+    systemInfoLabel: 'System Information',
   },
   ar: {
     brandTitle: 'PS2 APK Builder',
@@ -193,6 +211,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     navBuild: 'بناء APK',
     navFiles: 'ملفات المشروع',
     navArchitecture: 'البنية والمحرك',
+    navSettings: 'الإعدادات',
     exportProject: 'تصدير المشروع',
     exporting: 'جارٍ التصدير...',
     heroTitle: 'أداة تحويل ألعاب PlayStation 2 ISO إلى تطبيقات أندرويد',
@@ -283,5 +302,13 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     touchControllerTitle: 'وحدة التحكم اللمسية وتشغيل ISO مباشرة',
     touchControllerDesc:
       'يقوم PlayGameActivity بتشغيل رابط SAF ISO عبر NativeInterop.bootDiskImage وعرض PlayTouchControllerOverlay المرتبط مباشرة بـ InputManagerConstants (0..19).',
+    settingsTitle: 'الإعدادات',
+    languageLabel: 'اللغة',
+    appearanceLabel: 'المظهر',
+    themeDark: 'الوضع الداكن',
+    themeLight: 'الوضع الفاتح',
+    themeSystem: 'افتراضي النظام',
+    aboutLabel: 'حول التطبيق',
+    systemInfoLabel: 'معلومات النظام',
   },
 };

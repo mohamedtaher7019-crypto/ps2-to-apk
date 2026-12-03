@@ -97,6 +97,7 @@ navigationCompose = "2.8.5"
 coroutines = "1.9.0"
 documentfile = "1.0.1"
 coil = "2.7.0"
+datastorePreferences = "1.1.1"
 junit = "4.13.2"
 
 [libraries]
@@ -113,6 +114,7 @@ androidx-material3 = { group = "androidx.compose.material3", name = "material3" 
 androidx-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
+androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
@@ -378,6 +380,7 @@ echo "Verify ARM32 separately: gradle :app:assembleArm32Debug"`,
 android {
     namespace = "com.ps2apkbuilder.app"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
 
     defaultConfig {
         applicationId = "com.ps2apkbuilder.app"
@@ -424,6 +427,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -453,6 +457,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.coil.compose)
 }`,
     },
@@ -472,7 +477,10 @@ dependencies {
         android:allowNativeHeapPointerTagging="false"
         android:extractNativeLibs="true"
         android:hasFragileUserData="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.PS2ApkBuilder">
         <activity
@@ -493,6 +501,17 @@ dependencies {
     </application>
 
 </manifest>`,
+    },
+    {
+      path: 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml',
+      module: ':app',
+      language: 'xml',
+      content: `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+</adaptive-icon>`,
     },
     {
       path: 'app/src/main/java/com/ps2apkbuilder/app/MainActivity.kt',

@@ -48,6 +48,8 @@ class NativePs2EngineAdapter(
         EmulatorAbi.entries.firstOrNull { it.abiName == BuildConfig.TARGET_ABI }
             ?: EmulatorAbi.ARM64_V8A
 
+    fun compiledAbiName(): String = BuildConfig.TARGET_ABI
+
     private fun buildAbiReports(): List<AbiSupportReport> {
         val activeTargetAbi = BuildConfig.TARGET_ABI
         val isLoaded = PlayCoreLoader.ensureLoaded()
@@ -63,7 +65,7 @@ class NativePs2EngineAdapter(
                 } else {
                     AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD
                 },
-                notes = "Upstream Play! uses AArch64 CodeGen JIT and targets arm64-v8a; compiled as libPlay.so via assembleArm64Debug."
+                notes = "Upstream Play! uses AArch64 CodeGen JIT and targets arm64-v8a; compiled as libPlay.so via assembleArm64Release."
             ),
             AbiSupportReport(
                 abi = EmulatorAbi.ARMEABI_V7A,
@@ -75,7 +77,7 @@ class NativePs2EngineAdapter(
                 } else {
                     AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD
                 },
-                notes = "Upstream build_android lists armeabi-v7a with NEON; must be compiled and verified independently via assembleArm32Debug."
+                notes = "Upstream build_android lists armeabi-v7a with NEON; must be compiled and verified independently via assembleArm32Release."
             )
         )
     }
@@ -162,6 +164,8 @@ class NativePs2EngineAdapter(
 
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWFPS, false)
             SettingsManager.registerPreferenceBoolean(Constants.PREF_EMU_GENERAL_SHOWVIRTUALPAD, true)
+            SettingsManager.registerPreferenceBoolean("audio.enableoutput", true)
+            SettingsManager.registerPreferenceInteger("video.gshandler", 0)
 
             if (!NativeInterop.isVirtualMachineCreated()) {
                 NativeInterop.createVirtualMachine()

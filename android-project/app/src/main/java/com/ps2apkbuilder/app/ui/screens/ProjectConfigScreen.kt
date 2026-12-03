@@ -33,13 +33,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.ps2apkbuilder.app.i18n.LocalAppStrings
 import com.ps2apkbuilder.app.ui.model.BuilderUiState
 import com.ps2apkbuilder.emulator.api.EmulatorAbi
 import java.text.NumberFormat
@@ -57,6 +61,8 @@ fun ProjectConfigScreen(
     onNavigateToBuild: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -65,7 +71,7 @@ fun ProjectConfigScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         Text(
-            text = "Disc Image & Package Setup",
+            text = strings.configHeadline,
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground
         )
@@ -83,11 +89,11 @@ fun ProjectConfigScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "PlayStation 2 ISO Source",
+                    text = strings.isoSourceTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "Select a legally owned PlayStation 2 disc image (.iso) from device storage.",
+                    text = strings.isoSourceSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -99,22 +105,24 @@ fun ProjectConfigScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = metadata.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            text = "${formatFileSize(metadata.sizeBytes)} · ${NumberFormat.getNumberInstance(Locale.US).format(metadata.sizeBytes)} bytes",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Path: ${metadata.filePath}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = metadata.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = "${formatFileSize(metadata.sizeBytes)} · ${NumberFormat.getNumberInstance(Locale.US).format(metadata.sizeBytes)} ${strings.bytesUnit}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${strings.pathPrefix}: ${metadata.filePath}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
                             text = metadata.validationDetail,
                             style = MaterialTheme.typography.labelMedium,
@@ -144,9 +152,9 @@ fun ProjectConfigScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
-                            uiState.isInspectingIso -> "Inspecting ISO Header..."
-                            uiState.selectedIsoMetadata == null -> "Select ISO File"
-                            else -> "Change ISO File"
+                            uiState.isInspectingIso -> strings.inspectingIsoBtn
+                            uiState.selectedIsoMetadata == null -> strings.selectIsoBtn
+                            else -> strings.changeIsoBtn
                         }
                     )
                 }
@@ -166,7 +174,7 @@ fun ProjectConfigScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "Application Identity",
+                    text = strings.appIdentityTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
 
@@ -188,14 +196,14 @@ fun ProjectConfigScreen(
                         if (iconUri != null) {
                             AsyncImage(
                                 model = iconUri,
-                                contentDescription = "Custom app icon",
+                                contentDescription = strings.customIconDesc,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Outlined.Image,
-                                contentDescription = "Select custom app icon",
+                                contentDescription = strings.customIconDesc,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(28.dp)
                             )
@@ -207,16 +215,16 @@ fun ProjectConfigScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Launcher App Icon",
+                            text = strings.launcherIconTitle,
                             style = MaterialTheme.typography.titleMedium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = onPickIconClick) {
-                                Text(if (uiState.customIconUri == null) "Choose Icon" else "Replace")
+                                Text(if (uiState.customIconUri == null) strings.chooseIconBtn else strings.replaceIconBtn)
                             }
                             if (uiState.customIconUri != null) {
                                 OutlinedButton(onClick = onClearIconClick) {
-                                    Text("Clear")
+                                    Text(strings.clearBtn)
                                 }
                             }
                         }
@@ -226,24 +234,26 @@ fun ProjectConfigScreen(
                 OutlinedTextField(
                     value = uiState.gameName,
                     onValueChange = onGameNameChanged,
-                    label = { Text("Game Name") },
-                    placeholder = { Text("Shadow of the Colossus") },
+                    label = { Text(strings.gameNameLabel) },
+                    placeholder = { Text(strings.gameNamePlaceholder) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = uiState.packageName,
-                    onValueChange = onPackageNameChanged,
-                    label = { Text("Android Package Name (applicationId)") },
-                    placeholder = { Text("com.ps2game.shadowcolossus") },
-                    isError = uiState.packageNameError != null,
-                    supportingText = {
-                        uiState.packageNameError?.let { Text(it) }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = uiState.packageName,
+                        onValueChange = onPackageNameChanged,
+                        label = { Text(strings.packageNameLabel) },
+                        placeholder = { Text(strings.packageNamePlaceholder) },
+                        isError = uiState.packageNameError != null,
+                        supportingText = {
+                            uiState.packageNameError?.let { Text(it) }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -260,7 +270,7 @@ fun ProjectConfigScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Target Android NDK ABIs",
+                    text = strings.targetAbisTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
                 EmulatorAbi.entries.forEach { abi ->
@@ -277,9 +287,11 @@ fun ProjectConfigScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text(text = abi.displayName, style = MaterialTheme.typography.bodyMedium)
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(text = abi.displayName, style = MaterialTheme.typography.bodyMedium)
+                            }
                             Text(
-                                text = "${abi.bitness}-bit native C/C++ target",
+                                text = String.format(strings.abiBitnessTemplate, abi.bitness),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -299,7 +311,7 @@ fun ProjectConfigScreen(
         ) {
             Icon(Icons.Outlined.Build, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Continue to APK Build Screen")
+            Text(strings.continueToBuildBtn)
         }
     }
 }

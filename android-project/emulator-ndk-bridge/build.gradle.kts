@@ -35,6 +35,7 @@ val syncPlayJavaSources by tasks.registering(Sync::class) {
 android {
     namespace = "com.ps2apkbuilder.emulator.ndk"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
     ndkVersion = playNdkVersion
 
     buildFeatures {
