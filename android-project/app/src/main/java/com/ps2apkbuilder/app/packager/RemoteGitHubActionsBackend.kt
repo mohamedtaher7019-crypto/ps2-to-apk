@@ -209,7 +209,7 @@ class RemoteGitHubActionsBackend(
                         val createdMs = runCatching { Instant.parse(createdStr).toEpochMilli() }.getOrDefault(0L)
                         if (createdMs >= dispatchEpochMs - 20_000L) {
                             runId = r.getLong("id")
-                            runUrl = r.optString("html_url", null)
+                            runUrl = r.optString("html_url", "").ifBlank { null }
                             break
                         }
                     }
@@ -272,7 +272,7 @@ class RemoteGitHubActionsBackend(
                 val status = runJson.optString("status", "queued")
                 val conclusion = runJson.optString("conclusion", "")
                 if (runUrl.isNullOrBlank()) {
-                    runUrl = runJson.optString("html_url", null)
+                    runUrl = runJson.optString("html_url", "").ifBlank { null }
                 }
 
                 val jobsResp = runCatching {
@@ -476,7 +476,7 @@ class RemoteGitHubActionsBackend(
                         failedStage = BuildStageId.DOWNLOADING_APK,
                         errorCode = BuildErrorCode.ARTIFACT_DOWNLOAD_FAILURE,
                         reason = "Downloaded artifact '$artifactName' did not contain a valid non-empty .apk file.",
-                        remediation = "Verify workflow dist/ output in $runUrl."
+                        remediation = "Verify workflow dist/ output in ${runUrl ?: "GitHub Actions"}."
                     )
                 )
                 return@flow
@@ -519,7 +519,7 @@ class RemoteGitHubActionsBackend(
                         failedStage = BuildStageId.VERIFYING_APK,
                         errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
                         reason = inspection.failureReason ?: "Binary APK verification failed for ${apkFile.name}.",
-                        remediation = "Inspect the downloaded artifact or re-run the workflow at $runUrl."
+                        remediation = "Inspect the downloaded artifact or re-run the workflow at ${runUrl ?: "GitHub Actions"}."
                     )
                 )
                 return@flow
@@ -532,7 +532,7 @@ class RemoteGitHubActionsBackend(
                         failedStage = BuildStageId.VERIFYING_APK,
                         errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
                         reason = "Android PackageManager could not parse or extract signing certificate from ${apkFile.name}.",
-                        remediation = "Verify apksigner v1/v2/v3 output in workflow run $runUrl."
+                        remediation = "Verify apksigner v1/v2/v3 output in workflow run ${runUrl ?: "GitHub Actions"}."
                     )
                 )
                 return@flow
@@ -552,7 +552,7 @@ class RemoteGitHubActionsBackend(
             BackendEvent.StageUpdate(
                 stage = BuildStageId.VERIFYING_APK,
                 status = StepStatus.PASSED,
-                detail = "Verified ${downloadedApks.size} APK(s), ${verifiedAbis.joinToString { it.abiName }}, SHA-256 ${certFingerprintSha256?.take(16)}...",
+                detail = "Verified ${downloadedApks.size} APK(s), ${verifiedAbis.joinToString { it.abiName }}, SHA-256 ${certFingerprintSha256.orEmpty().take(16)}...",
                 overallProgress = 0.99f
             )
         )

@@ -3073,7 +3073,7 @@ class RemoteGitHubActionsBackend(
                         val createdMs = runCatching { Instant.parse(createdStr).toEpochMilli() }.getOrDefault(0L)
                         if (createdMs >= dispatchEpochMs - 20_000L) {
                             runId = r.getLong("id")
-                            runUrl = r.optString("html_url", null)
+                            runUrl = r.optString("html_url", "").ifBlank { null }
                             break
                         }
                     }
@@ -3136,7 +3136,7 @@ class RemoteGitHubActionsBackend(
                 val status = runJson.optString("status", "queued")
                 val conclusion = runJson.optString("conclusion", "")
                 if (runUrl.isNullOrBlank()) {
-                    runUrl = runJson.optString("html_url", null)
+                    runUrl = runJson.optString("html_url", "").ifBlank { null }
                 }
 
                 val jobsResp = runCatching {
@@ -3340,7 +3340,7 @@ class RemoteGitHubActionsBackend(
                         failedStage = BuildStageId.DOWNLOADING_APK,
                         errorCode = BuildErrorCode.ARTIFACT_DOWNLOAD_FAILURE,
                         reason = "Downloaded artifact '$artifactName' did not contain a valid non-empty .apk file.",
-                        remediation = "Verify workflow dist/ output in $runUrl."
+                        remediation = "Verify workflow dist/ output in \${runUrl ?: "GitHub Actions"}."
                     )
                 )
                 return@flow
@@ -3383,7 +3383,7 @@ class RemoteGitHubActionsBackend(
                         failedStage = BuildStageId.VERIFYING_APK,
                         errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
                         reason = inspection.failureReason ?: "Binary APK verification failed for \${apkFile.name}.",
-                        remediation = "Inspect the downloaded artifact or re-run the workflow at $runUrl."
+                        remediation = "Inspect the downloaded artifact or re-run the workflow at \${runUrl ?: "GitHub Actions"}."
                     )
                 )
                 return@flow
@@ -3396,7 +3396,7 @@ class RemoteGitHubActionsBackend(
                         failedStage = BuildStageId.VERIFYING_APK,
                         errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
                         reason = "Android PackageManager could not parse or extract signing certificate from \${apkFile.name}.",
-                        remediation = "Verify apksigner v1/v2/v3 output in workflow run $runUrl."
+                        remediation = "Verify apksigner v1/v2/v3 output in workflow run \${runUrl ?: "GitHub Actions"}."
                     )
                 )
                 return@flow
@@ -3416,7 +3416,7 @@ class RemoteGitHubActionsBackend(
             BackendEvent.StageUpdate(
                 stage = BuildStageId.VERIFYING_APK,
                 status = StepStatus.PASSED,
-                detail = "Verified \${downloadedApks.size} APK(s), \${verifiedAbis.joinToString { it.abiName }}, SHA-256 \${certFingerprintSha256?.take(16)}...",
+                detail = "Verified \${downloadedApks.size} APK(s), \${verifiedAbis.joinToString { it.abiName }}, SHA-256 \${certFingerprintSha256.orEmpty().take(16)}...",
                 overallProgress = 0.99f
             )
         )
@@ -6171,8 +6171,11 @@ class ApkBuildPipeline(
       language: 'kotlin',
       content: `package com.ps2apkbuilder.packager
 
-import com.ps2apkbuilder.emulator.api.AbiVerificationReport
+import com.ps2apkbuilder.emulator.api.AbiSupportReport
+import com.ps2apkbuilder.emulator.api.AbiVerificationState
 import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import com.ps2apkbuilder.emulator.api.EmulatorCapabilities
+import com.ps2apkbuilder.emulator.api.EngineLicenseInfo
 import com.ps2apkbuilder.emulator.api.EngineStatus
 import com.ps2apkbuilder.emulator.api.IsoMetadata
 import com.ps2apkbuilder.emulator.api.Ps2EmulatorEngine
@@ -6187,29 +6190,76 @@ import org.junit.Test
 
 class ApkBuildPipelineTest {
 
+    private val testLicenseInfo = EngineLicenseInfo(
+        engineName = "Play! (jpd002/Play-)",
+        repositoryUrl = "https://github.com/jpd002/Play-",
+        licenseName = "2-Clause BSD License",
+        usesHleBios = true
+    )
+
+    private val testAbiReports = listOf(
+        AbiSupportReport(
+            abi = EmulatorAbi.ARM64_V8A,
+            state = AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD,
+            notes = "ARM64 test fixture"
+        ),
+        AbiSupportReport(
+            abi = EmulatorAbi.ARMEABI_V7A,
+            state = AbiVerificationState.UNVERIFIED_REQUIRES_LOCAL_NDK_BUILD,
+            notes = "ARM32 test fixture"
+        )
+    )
+
+    private val testCapabilities = EmulatorCapabilities(
+        engineId = "play-ps2-emulator",
+        engineName = "Play! PS2 Emulator",
+        engineVersion = "jpd002/Play-",
+        licenseInfo = testLicenseInfo,
+        abiReports = testAbiReports,
+        isCoreBundled = false,
+        notes = "Pure JVM test fixture capabilities"
+    )
+
     private val fakeEngine = object : Ps2EmulatorEngine {
-        override val engineName: String = "Play!"
-        override val licenseName: String = "2-Clause BSD"
-        override val sourceRepositoryUrl: String = "https://github.com/jpd002/Play-"
-        override suspend fun inspectCapabilities(): EngineStatus = EngineStatus.MissingNativeCore(emptyList())
-        override suspend fun verifyAbi(abi: EmulatorAbi) = AbiVerificationReport(abi, false, false, false, "test")
-        override suspend fun prepareRuntimeManifest(config: RuntimeConfig): Result<Map<String, String>> =
-            Result.success(mapOf("packageName" to config.packageName))
-        override suspend fun bootIso(isoUri: String, config: RuntimeConfig): Result<Unit> = Result.success(Unit)
-        override suspend fun pauseEmulation() {}
-        override suspend fun resumeEmulation() {}
-        override suspend fun stopEmulation() {}
-        override fun sendControllerInput(buttonMask: Int, leftX: Float, leftY: Float, rightX: Float, rightY: Float) {}
+        override suspend fun inspectCapabilities(): EngineStatus = EngineStatus.MissingNativeCore(
+            reason = "Pure JVM test environment does not bundle native libPlay.so.",
+            expectedSharedLibraries = listOf("libPlay.so"),
+            abiReports = testCapabilities.abiReports,
+            licenseInfo = testCapabilities.licenseInfo
+        )
+
+        override suspend fun verifyNativeLibrariesForAbis(
+            abis: Set<EmulatorAbi>
+        ): Result<List<String>> = Result.failure(
+            IllegalStateException("Native libraries require Android NDK compilation.")
+        )
+
+        override suspend fun prepareRuntimeManifest(
+            config: RuntimeConfig
+        ): Result<Map<String, String>> = Result.success(
+            mapOf(
+                "ps2.engine" to "play-bsd2",
+                "ps2.package_name" to config.packageName,
+                "ps2.game_title" to config.gameTitle,
+                "ps2.target_abis" to config.targetAbis.joinToString(",") { it.abiName }
+            )
+        )
+
+        override suspend fun bootIsoUri(isoUriString: String): Result<Unit> = Result.success(Unit)
     }
 
     private val validMetadata = IsoMetadata(
         displayName = "ArmyMenRTS.iso",
         filePath = "/storage/emulated/0/ArmyMenRTS.iso",
         sizeBytes = 700_000_000L,
-        volumeIdentifier = "SLUS_20461",
-        bootExecutable = "cdrom0:\\\\SLUS_204.61;1",
         hasIso9660Signature = true,
         isPlayStation2Disc = true,
+        volumeIdentifier = "SLUS_20461",
+        systemIdentifier = "PLAYSTATION",
+        bootExecutable = "cdrom0:\\\\SLUS_204.61;1",
+        videoMode = "NTSC",
+        logicalBlockSize = 2048,
+        volumeSpaceBlocks = 341_796L,
         validationDetail = "Verified ISO-9660 CD001 & PLAYSTATION BOOT2"
     )
 
@@ -6238,11 +6288,15 @@ class ApkBuildPipelineTest {
             buildBackend = UnconfiguredBuildBackend()
         )
         val snapshots = pipeline.execute(sampleRequest()).toList()
-        val finalOutcome = snapshots.last().outcome
-        assertTrue(finalOutcome is ApkBuildOutcome.Failed)
-        val failed = finalOutcome as ApkBuildOutcome.Failed
+        val terminal = snapshots.last()
+        assertTrue(terminal.outcome is ApkBuildOutcome.Failed)
+        val failed = terminal.outcome as ApkBuildOutcome.Failed
         assertEquals(BuildErrorCode.MISSING_ANDROID_SDK, failed.errorCode)
         assertEquals(BuildStageId.COMPILING_RESOURCES, failed.failedStage)
+        assertEquals(StepStatus.PASSED, terminal.stages[0].status)
+        assertEquals(StepStatus.PASSED, terminal.stages[1].status)
+        assertEquals(StepStatus.FAILED, terminal.stages[2].status)
+        assertTrue(terminal.stages.drop(3).all { it.status == StepStatus.BLOCKED })
     }
 
     @Test
