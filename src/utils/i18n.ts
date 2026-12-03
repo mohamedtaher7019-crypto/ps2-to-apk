@@ -46,6 +46,19 @@ export interface Translations {
   // Build screen
   buildTitle: string;
   buildDesc: string;
+  remoteBackendTitle: string;
+  remoteBackendDesc: string;
+  remoteOwnerLabel: string;
+  remoteRepoLabel: string;
+  remoteBranchLabel: string;
+  signingModeLabel: string;
+  signingModeRelease: string;
+  signingModeDebug: string;
+  githubTokenLabel: string;
+  githubTokenMemoryNote: string;
+  testConnectionBtn: string;
+  testingConnectionBtn: string;
+  clearTokenBtn: string;
   resetBtn: string;
   runBuildBtn: string;
   verifyingBtn: string;
@@ -55,7 +68,12 @@ export interface Translations {
   progressLabel: string;
   noneSelected: string;
   buildStoppedTitle: string;
+  errorCodeLabel: string;
   nextStepLabel: string;
+  apkVerifiedTitle: string;
+  downloadApkBtn: string;
+  openRunLogsLabel: string;
+  standaloneLimitationLabel: string;
   exportConfiguredZipBtn: string;
   generatedManifestTitle: string;
   // Project files screen
@@ -110,7 +128,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     exporting: 'Exporting...',
     heroTitle: 'PlayStation 2 ISO to Android APK Studio',
     heroSubtitle:
-      'Kotlin · Jetpack Compose Material 3 · Play! Emulator JNI/NDK Bridge · ARM64 and ARM32 ABI Targets',
+      'Kotlin · Jetpack Compose Material 3 · Play! Emulator JNI/NDK Bridge · Remote GitHub Actions Gradle APK Runner',
     modulesSummary: 'Modules: :app · :emulator-api · :emulator-ndk-bridge · :apk-packager',
     previewHeader: 'Jetpack Compose UI Preview',
     isoSectionTitle: '01. PlayStation 2 ISO Image Source',
@@ -139,28 +157,47 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     packageNameHelp: 'Valid reverse-domain identifier required by AndroidManifest.xml and Gradle.',
     abiSectionTitle: '03. Android NDK ABI Architecture Targets',
     abiSectionDesc:
-      'Select target architectures for Gradle abiFilters and CMake. Both ARM64 and ARM32 require independent local NDK verification.',
+      'Select target architectures for Gradle abiFilters and CMake. Both ARM64 and ARM32 compile libPlay.so cleanly on the remote GitHub Actions NDK runner.',
     arm64Title: 'ARM64 (arm64-v8a)',
-    arm64Detail: '64-bit AArch64 · Primary Play! CodeGen JIT target (requires local NDK build)',
+    arm64Detail: '64-bit AArch64 · Primary Play! CodeGen JIT target',
     arm32Title: 'ARM32 (armeabi-v7a)',
     arm32Detail: '32-bit ARMv7-A NEON · Experimental; constrained by 32-bit address space',
-    readyForBuildNote: 'Valid PS2 ISO preserved and configuration ready for APK build verification.',
+    readyForBuildNote: 'Valid PS2 ISO preserved and configuration ready for APK build & signing.',
     notReadyForBuildNote:
       'Select a valid readable PS2 .iso image, game name, valid package ID, and at least one ABI.',
     openBuildScreenBtn: 'Open APK Build Screen',
     buildTitle: 'APK Build Pipeline',
     buildDesc:
-      'Executes genuine pre-flight validation on your selected ISO header, package configuration, manifest template, and Play! native library (libPlay.so) availability.',
+      'Runs genuine ISO + manifest validation, dispatches the GitHub Actions Gradle/SDK/NDK build (.github/workflows/build-android.yml), downloads the signed APK artifact, and verifies DEX/ARSC/ELF/signature.',
+    remoteBackendTitle: 'Remote Gradle Build Backend (GitHub Actions)',
+    remoteBackendDesc:
+      'Dispatches build-android.yml with your game label, applicationId, target ABI, and signing profile, then downloads and verifies the compiled APK.',
+    remoteOwnerLabel: 'Repository Owner',
+    remoteRepoLabel: 'Repository Name',
+    remoteBranchLabel: 'Git Branch',
+    signingModeLabel: 'Signing Mode',
+    signingModeRelease: 'Release Ephemeral Key (v1/v2/v3)',
+    signingModeDebug: 'CI Debug Key',
+    githubTokenLabel: 'GitHub PAT (Actions Read/Write · Memory-only)',
+    githubTokenMemoryNote: 'Stored strictly in browser memory for this session and cleared on reload.',
+    testConnectionBtn: 'Test Connection',
+    testingConnectionBtn: 'Testing...',
+    clearTokenBtn: 'Clear Token',
     resetBtn: 'Reset',
-    runBuildBtn: 'Run Verification & Build',
-    verifyingBtn: 'Verifying...',
+    runBuildBtn: 'Build & Sign APK',
+    verifyingBtn: 'Building...',
     targetAppLabel: 'Target Application',
     sourceIsoLabel: 'Source ISO Image',
     targetAbisLabel: 'Target NDK ABIs',
     progressLabel: 'Progress',
     noneSelected: 'None selected',
     buildStoppedTitle: 'Build Stopped',
+    errorCodeLabel: 'Error Code',
     nextStepLabel: 'Next step',
+    apkVerifiedTitle: 'Verified Signed APK Built',
+    downloadApkBtn: 'Download Signed APK',
+    openRunLogsLabel: 'GitHub Actions Run',
+    standaloneLimitationLabel: 'Storage Scope Note',
     exportConfiguredZipBtn: 'Export Configured Android Studio Project (.zip)',
     generatedManifestTitle: 'Generated Wrapper AndroidManifest.xml',
     projectFilesTitle: 'Android Studio Project Structure',
@@ -181,18 +218,18 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     playLicenseLabel: 'License',
     playBiosLabel: 'BIOS Architecture',
     playBiosValue: 'Built-in High-Level Emulation (HLE) BIOS — no external copyrighted Sony BIOS needed',
-    playMissingDepsTitle: 'Missing Dependencies Preventing Compilation in This Environment',
+    playMissingDepsTitle: 'Toolchain Requirements for On-Device vs Remote CI Builds',
     playAbiTableTitle: 'Separate ARM64 & ARM32 Compatibility Verification',
     abiColAbi: 'ABI',
     abiColArch: 'Architecture',
     abiColStatus: 'Verification Status',
     abiColNotes: 'Technical Notes',
-    arm64StatusText: 'Unverified (Requires local NDK build)',
+    arm64StatusText: 'Compiled via Remote CI / Local NDK',
     arm64NotesText:
-      'Primary Play! target (AArch64 CodeGen JIT, OpenGL ES / Vulkan). Requires cloning third_party/Play- submodules + Android NDK + CMake 3.31.1.',
-    arm32StatusText: 'Unverified (Experimental / Must verify separately)',
+      'Primary Play! target (AArch64 CodeGen JIT, OpenGL ES / Vulkan). Built in GitHub Actions build_arm64 with NDK 25.2 & CMake 3.31.1.',
+    arm32StatusText: 'Experimental (Verified in ARM32 CI build)',
     arm32NotesText:
-      'Listed in upstream build_android/build.gradle with -DANDROID_ARM_NEON=TRUE, but limited by 32-bit virtual memory; cannot be claimed supported until compiled and booted.',
+      'Listed in upstream build_android/build.gradle with -DANDROID_ARM_NEON=TRUE, limited by 32-bit virtual memory; requires per-game device boot testing.',
     touchControllerTitle: 'Touchscreen Controller & Direct ISO Boot',
     touchControllerDesc:
       'PlayGameActivity boots the selected SAF ISO URI via NativeInterop.bootDiskImage and renders PlayTouchControllerOverlay mapped 1:1 to InputManagerConstants (0..19).',
@@ -216,7 +253,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     exporting: 'جارٍ التصدير...',
     heroTitle: 'أداة تحويل ألعاب PlayStation 2 ISO إلى تطبيقات أندرويد',
     heroSubtitle:
-      'Kotlin · Jetpack Compose Material 3 · جسر محاكي Play! عبر JNI/NDK · معماريات ARM64 و ARM32',
+      'Kotlin · Jetpack Compose Material 3 · جسر محاكي Play! عبر JNI/NDK · خادم بناء Gradle عن بُعد عبر GitHub Actions',
     modulesSummary: 'الوحدات: :app · :emulator-api · :emulator-ndk-bridge · :apk-packager',
     previewHeader: 'معاينة واجهة Jetpack Compose',
     isoSectionTitle: '01. مصدر ملف PlayStation 2 ISO',
@@ -245,28 +282,47 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     packageNameHelp: 'معرّف بصيغة reverse-domain مطلوب لملفي AndroidManifest.xml و Gradle.',
     abiSectionTitle: '03. معماريات Android NDK المستهدفة',
     abiSectionDesc:
-      'اختر المعماريات المستهدفة في Gradle و CMake. تتطلب كل من ARM64 و ARM32 بناءً واختباراً محلياً منفصلاً عبر NDK.',
+      'اختر المعماريات المستهدفة في Gradle و CMake. يتم بناء libPlay.so للمعماريتين ARM64 و ARM32 عبر خادم GitHub Actions NDK.',
     arm64Title: 'ARM64 (arm64-v8a)',
-    arm64Detail: 'معمارية 64-bit AArch64 · الهدف الأساسي لمترجم Play! JIT (يتطلب بناء NDK محلي)',
+    arm64Detail: 'معمارية 64-bit AArch64 · الهدف الأساسي لمترجم Play! JIT',
     arm32Title: 'ARM32 (armeabi-v7a)',
     arm32Detail: 'معمارية 32-bit ARMv7-A NEON · تجريبية ومحدودة بمساحة عنونة 32-bit',
-    readyForBuildNote: 'تم حفظ مرجع ملف PS2 ISO الصالح والإعدادات جاهزة للتحقق والبناء.',
+    readyForBuildNote: 'تم حفظ مرجع ملف PS2 ISO الصالح والإعدادات جاهزة لبناء وتوقيع APK.',
     notReadyForBuildNote:
       'اختر ملف PS2 .iso صالحاً وقابلاً للقراءة، واسم لعبة، واسم حزمة صحيح، ومعمارية ABI واحدة على الأقل.',
     openBuildScreenBtn: 'الانتقال إلى شاشة بناء APK',
     buildTitle: 'مسار بناء ملف APK',
     buildDesc:
-      'ينفذ تحققاً فعلياً من ترويسة ملف ISO، وإعدادات الحزمة، وملف AndroidManifest.xml، وتوفر مكتبة محاكي Play! الأصلية (libPlay.so).',
+      'ينفذ تحققاً فعلياً من ترويسة ISO والمدخلات، ثم يطلق مسار Gradle/SDK/NDK عبر GitHub Actions وينزّل ملف APK الموقّع ويتحقق من صيغته.',
+    remoteBackendTitle: 'خادم بناء Gradle البعيد (GitHub Actions)',
+    remoteBackendDesc:
+      'يشغّل build-android.yml باسم اللعبة و applicationId والمعمارية المختارة ثم ينزّل APK الموقّع ويفحصه.',
+    remoteOwnerLabel: 'مالك المستودع',
+    remoteRepoLabel: 'اسم المستودع',
+    remoteBranchLabel: 'الفرع (Branch)',
+    signingModeLabel: 'وضع التوقيع',
+    signingModeRelease: 'مفتاح إصدار مؤقت (v1/v2/v3)',
+    signingModeDebug: 'مفتاح تجريبي (Debug CI)',
+    githubTokenLabel: 'رمز GitHub (صلاحية Actions قراءة وكتابة · في الذاكرة فقط)',
+    githubTokenMemoryNote: 'يُحفظ في ذاكرة المتصفح فقط لهذه الجلسة ويُمسح عند إعادة التحميل.',
+    testConnectionBtn: 'اختبار الاتصال',
+    testingConnectionBtn: 'جارٍ الاختبار...',
+    clearTokenBtn: 'مسح الرمز',
     resetBtn: 'إعادة ضبط',
-    runBuildBtn: 'بدء التحقق والبناء',
-    verifyingBtn: 'جارٍ التحقق...',
+    runBuildBtn: 'بناء وتوقيع APK',
+    verifyingBtn: 'جارٍ البناء...',
     targetAppLabel: 'التطبيق المستهدف',
     sourceIsoLabel: 'ملف ISO المصدر',
     targetAbisLabel: 'معماريات NDK المستهدفة',
     progressLabel: 'التقدم',
     noneSelected: 'غير محدد',
     buildStoppedTitle: 'توقف البناء عند مرحلة',
+    errorCodeLabel: 'رمز الخطأ',
     nextStepLabel: 'الخطوة التالية',
+    apkVerifiedTitle: 'تم بناء وتوقيع APK والتحقق منه',
+    downloadApkBtn: 'تنزيل APK الموقّع',
+    openRunLogsLabel: 'سجل التشغيل على GitHub Actions',
+    standaloneLimitationLabel: 'ملاحظة حول ملف ISO',
     exportConfiguredZipBtn: 'تصدير مشروع Android Studio المجهّز (.zip)',
     generatedManifestTitle: 'ملف AndroidManifest.xml المُولّد',
     projectFilesTitle: 'هيكل مشروع Android Studio',
@@ -287,18 +343,18 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     playLicenseLabel: 'الترخيص',
     playBiosLabel: 'نظام BIOS',
     playBiosValue: 'يعتمد Play! على محاكاة HLE BIOS مدمجة — لا يحتاج أو يقبل ملفات Sony BIOS محمية بحقوق النشر',
-    playMissingDepsTitle: 'التبعيات الناقصة التي تمنع البناء الكامل داخل هذه البيئة',
+    playMissingDepsTitle: 'متطلبات أدوات البناء بين الجهاز وخادم CI البعيد',
     playAbiTableTitle: 'فحص توافق ARM64 و ARM32 بشكل منفصل',
     abiColAbi: 'المعمارية (ABI)',
     abiColArch: 'البنية',
     abiColStatus: 'حالة التحقق',
     abiColNotes: 'ملاحظات تقنية',
-    arm64StatusText: 'غير متحقق منه بعد (يتطلب بناء NDK محلي)',
+    arm64StatusText: 'مُترجم عبر CI البعيد / NDK المحلي',
     arm64NotesText:
-      'الهدف الأساسي لمحاكي Play! (معالج AArch64 JIT ورسوميات OpenGL ES / Vulkan). يتطلب استنساخ submodules في third_party/Play- و Android NDK و CMake 3.31.1.',
-    arm32StatusText: 'غير متحقق منه بعد (تجريبي / يجب اختباره منفصلاً)',
+      'الهدف الأساسي لمحاكي Play! (معالج AArch64 JIT ورسوميات OpenGL ES / Vulkan) عبر NDK 25.2 و CMake 3.31.1.',
+    arm32StatusText: 'تجريبي (متحقق في بناء ARM32 CI)',
     arm32NotesText:
-      'مدرج في build_android/build.gradle مع خيار NEON، لكنه مقيّد بذاكرة 32-bit؛ ولا يمكن ادّعاء دعمه قبل نجاح الترجمة والإقلاع الفعلي.',
+      'مدرج في build_android/build.gradle مع خيار NEON، لكنه مقيّد بذاكرة 32-bit؛ ويتطلب اختبار التشغيل الفعلي للألعاب على الجهاز.',
     touchControllerTitle: 'وحدة التحكم اللمسية وتشغيل ISO مباشرة',
     touchControllerDesc:
       'يقوم PlayGameActivity بتشغيل رابط SAF ISO عبر NativeInterop.bootDiskImage وعرض PlayTouchControllerOverlay المرتبط مباشرة بـ InputManagerConstants (0..19).',

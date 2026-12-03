@@ -173,6 +173,39 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      game_name:
+        description: 'Android application display label'
+        required: false
+        default: 'PS2 APK Builder'
+        type: string
+      application_id:
+        description: 'Android applicationId (reverse-domain)'
+        required: false
+        default: 'com.ps2apkbuilder.app'
+        type: string
+      target_abi:
+        description: 'Target ABI (both, arm64-v8a, or armeabi-v7a)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - arm64-v8a
+          - armeabi-v7a
+      iso_boot_target:
+        description: 'Validated PS2 disc serial / BOOT2 identifier'
+        required: false
+        default: ''
+        type: string
+      signing_mode:
+        description: 'APK signing mode (ephemeral-release or debug)'
+        required: false
+        default: 'ephemeral-release'
+        type: choice
+        options:
+          - ephemeral-release
+          - debug
 
 env:
   ANDROID_COMPILE_SDK: '35'
@@ -375,6 +408,7 @@ jobs:
   build_arm64:
     name: Build Android ARM64 (arm64-v8a)
     needs: preflight
+    if: \${{ github.event_name != 'workflow_dispatch' || inputs.target_abi == 'both' || inputs.target_abi == 'arm64-v8a' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -417,34 +451,80 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          SDKMANAGER_BIN="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
-          test -x "$SDKMANAGER_BIN"
+          SDKMANAGER_BIN="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER_BIN" ] || [ ! -x "$SDKMANAGER_BIN" ]; then
+            echo "ERROR: sdkmanager executable not found under $SDK_ROOT" | tee -a "$LOG_FILE"
+            exit 1
+          fi
           echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
+          {
+            echo "--- Java Version ---"
+            java -version 2>&1
+            javac -version 2>&1
+            echo "--- Accepting Android SDK Licenses (non-interactive) ---"
+            echo "Using sdkmanager: $SDKMANAGER_BIN"
+          } | tee -a "$LOG_FILE"
 
           set +o pipefail
           yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
           LICENSE_EXIT="\${PIPESTATUS[1]}"
+          set -o pipefail
+
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "ERROR: sdkmanager --licenses failed with exit code $LICENSE_EXIT" | tee -a "$LOG_FILE"
+            exit "$LICENSE_EXIT"
+          fi
+
+          echo "--- Verifying All Required Android SDK Licenses Are Accepted ---" | tee -a "$LOG_FILE"
+          set +o pipefail
           printf 'n\\n' | "$SDKMANAGER_BIN" --licenses > /tmp/arm64-license-verify.txt 2>&1
           VERIFY_EXIT="\${PIPESTATUS[1]}"
           set -o pipefail
 
           cat /tmp/arm64-license-verify.txt | tee -a "$LOG_FILE"
-          if [ "$LICENSE_EXIT" -ne 0 ] || [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm64-license-verify.txt; then
+          ls -la "$SDK_ROOT/licenses" 2>&1 | tee -a "$LOG_FILE" || true
+
+          if [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm64-license-verify.txt; then
             echo "ERROR: Required Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
             exit 1
           fi
 
-      - name: Install Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
+      - name: Install and verify Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
         shell: bash
         run: |
           set -euo pipefail
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/\${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+
+          echo "--- Installing Android SDK / NDK / CMake packages ---" | tee -a "$LOG_FILE"
           "$SDKMANAGER_BIN" \\
             "platform-tools" \\
             "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" \\
             "build-tools;\${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \\
             "ndk;\${{ env.ANDROID_NDK_VERSION }}" \\
             "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
+
+          test -d "$SDK_ROOT/platform-tools"
+          test -d "$SDK_ROOT/platforms/android-\${{ env.ANDROID_COMPILE_SDK }}"
+          test -d "$BUILD_TOOLS_DIR"
+          test -x "$BUILD_TOOLS_DIR/aapt2"
+          test -x "$BUILD_TOOLS_DIR/d8"
+          test -x "$BUILD_TOOLS_DIR/zipalign"
+          test -x "$BUILD_TOOLS_DIR/apksigner"
+          test -d "$SDK_ROOT/ndk/\${{ env.ANDROID_NDK_VERSION }}"
+          test -d "$SDK_ROOT/cmake/\${{ env.ANDROID_CMAKE_VERSION }}"
+
+          {
+            echo "--- Verified Android Toolchain ---"
+            "$BUILD_TOOLS_DIR/aapt2" version
+            "$BUILD_TOOLS_DIR/apksigner" version
+            "$SDK_ROOT/cmake/\${{ env.ANDROID_CMAKE_VERSION }}/bin/cmake" --version
+          } 2>&1 | tee -a "$LOG_FILE"
 
       - name: Initialize official Play! repository and 14 recursive submodules
         shell: bash
@@ -454,6 +534,8 @@ jobs:
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
           chmod +x scripts/setup_play_submodule.sh
           ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
+          test -f third_party/Play-/CMakeLists.txt
+          test -f third_party/Play-/GameConfig.xml
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -463,77 +545,247 @@ jobs:
       - name: Build ARM64 Release APK (:app:assembleArm64Release)
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_GAME_NAME: \${{ inputs.game_name }}
+          INPUT_APP_ID: \${{ inputs.application_id }}
+          INPUT_TARGET_ABI: \${{ inputs.target_abi }}
+          INPUT_ISO_BOOT_TARGET: \${{ inputs.iso_boot_target }}
         run: |
           set -euo pipefail
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          GRADLE_ARGS=("-PplayNdkVersion=\${{ env.ANDROID_NDK_VERSION }}")
+
+          if [ "\${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SAFE_APP_ID="\${INPUT_APP_ID:-com.ps2apkbuilder.app}"
+            if ! [[ "$SAFE_APP_ID" =~ ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$ ]]; then
+              echo "ERROR: Invalid application_id input '$SAFE_APP_ID'" | tee -a "$LOG_FILE"
+              exit 1
+            fi
+            EXACT_ID="false"
+            if [ "\${INPUT_TARGET_ABI:-both}" = "arm64-v8a" ]; then
+              EXACT_ID="true"
+            fi
+            GRADLE_ARGS+=("-Pps2AppId=$SAFE_APP_ID" "-Pps2ExactAppId=$EXACT_ID")
+            if [ -n "\${INPUT_GAME_NAME:-}" ]; then
+              GRADLE_ARGS+=("-Pps2GameName=$INPUT_GAME_NAME")
+            fi
+            if [ -n "\${INPUT_ISO_BOOT_TARGET:-}" ]; then
+              GRADLE_ARGS+=("-Pps2IsoBootTarget=$INPUT_ISO_BOOT_TARGET")
+            fi
+          fi
+
+          echo "--- Running :app:assembleArm64Release ---" | tee -a "$LOG_FILE"
           gradle :app:assembleArm64Release \\
-            -PplayNdkVersion="\${{ env.ANDROID_NDK_VERSION }}" \\
-            --no-daemon --stacktrace --info 2>&1 | tee -a "$LOG_FILE"
+            "\${GRADLE_ARGS[@]}" \\
+            --no-daemon \\
+            --stacktrace \\
+            --info 2>&1 | tee -a "$LOG_FILE"
 
       - name: Align, sign, and verify ARM64 APK + libPlay.so ELF/JNI
         id: verify_apk
         if: success()
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_APP_ID: \${{ inputs.application_id }}
+          INPUT_TARGET_ABI: \${{ inputs.target_abi }}
+          INPUT_SIGNING_MODE: \${{ inputs.signing_mode }}
         run: |
           set -euo pipefail
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
           SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/\${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+
           RAW_APK=$(find app/build/outputs/apk/arm64/release -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
-          test -f "$RAW_APK"
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "ERROR: No ARM64 release APK generated under android-project/app/build/outputs/apk/arm64/release/" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           KEYSTORE_PATH="/tmp/ps2-ci-release-arm64.p12"
           KEY_PASS="$(openssl rand -hex 24)"
+          SIGN_ALIAS="ps2apkbuilder"
+          SIGN_DNAME="CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US"
+          if [ "\${INPUT_SIGNING_MODE:-ephemeral-release}" = "debug" ]; then
+            SIGN_ALIAS="androiddebugkey"
+            SIGN_DNAME="CN=Android Debug, O=Android, C=US"
+          fi
           rm -f "$KEYSTORE_PATH"
-          keytool -genkeypair -v -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass "$KEY_PASS" -keypass "$KEY_PASS" -alias ps2apkbuilder -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US" >> "$LOG_FILE" 2>&1
+          keytool -genkeypair -v \\
+            -storetype PKCS12 \\
+            -keystore "$KEYSTORE_PATH" \\
+            -storepass "$KEY_PASS" \\
+            -keypass "$KEY_PASS" \\
+            -alias "$SIGN_ALIAS" \\
+            -keyalg RSA \\
+            -keysize 2048 \\
+            -validity 3650 \\
+            -dname "$SIGN_DNAME" >> "$LOG_FILE" 2>&1
 
           ALIGNED_APK="/tmp/ps2-apk-builder-arm64-v8a-aligned.apk"
           FINAL_APK="\${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-arm64-v8a.apk"
+          rm -f "$ALIGNED_APK" "$FINAL_APK"
+
           "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
-          "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$ALIGNED_APK" >> "$LOG_FILE" 2>&1
-          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
+          if ! "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$ALIGNED_APK" >> "$LOG_FILE" 2>&1; then
+            echo "ERROR: Pre-sign zipalign verification failed for $ALIGNED_APK" | tee -a "$LOG_FILE"
+            tail -n 30 "$LOG_FILE"
+            exit 1
+          fi
+
+          "$BUILD_TOOLS_DIR/apksigner" sign \\
+            --ks "$KEYSTORE_PATH" \\
+            --ks-pass "pass:$KEY_PASS" \\
+            --ks-key-alias "$SIGN_ALIAS" \\
+            --key-pass "pass:$KEY_PASS" \\
+            --v1-signing-enabled true \\
+            --v2-signing-enabled true \\
+            --v3-signing-enabled true \\
+            --out "$FINAL_APK" \\
+            "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
+
           rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
 
+          echo "--- Verifying Signed APK Signature and AAPT2 Badging ---" | tee -a "$LOG_FILE"
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK" 2>&1 | tee -a "$LOG_FILE"
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > /tmp/arm64-badging.txt
-          grep -q "package: name='com.ps2apkbuilder.app.arm64'" /tmp/arm64-badging.txt
-          grep -q "native-code: 'arm64-v8a'" /tmp/arm64-badging.txt
-          grep -q "application-icon" /tmp/arm64-badging.txt
-          grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm64-badging.txt
+          cat /tmp/arm64-badging.txt | tee -a "$LOG_FILE"
+
+          EXPECTED_PKG="com.ps2apkbuilder.app.arm64"
+          if [ "\${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "\${INPUT_APP_ID:-}" ]; then
+            if [ "\${INPUT_TARGET_ABI:-both}" = "arm64-v8a" ]; then
+              EXPECTED_PKG="$INPUT_APP_ID"
+            else
+              EXPECTED_PKG="\${INPUT_APP_ID}.arm64"
+            fi
+          fi
+
+          if ! grep -q "package: name='\${EXPECTED_PKG}'" /tmp/arm64-badging.txt; then
+            echo "ERROR: Missing expected package name '\${EXPECTED_PKG}' in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          if ! grep -q "native-code: 'arm64-v8a'" /tmp/arm64-badging.txt; then
+            echo "ERROR: Missing expected native-code 'arm64-v8a' in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          if ! grep -q "application-icon" /tmp/arm64-badging.txt; then
+            echo "ERROR: Missing application-icon in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          if ! grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm64-badging.txt; then
+            echo "ERROR: Missing launchable-activity 'com.ps2apkbuilder.app.MainActivity' in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
           ICON_PATH=$(grep -E "application-icon|application: " /tmp/arm64-badging.txt | grep -oE "res/[^']+" | head -n 1 || true)
-          test -n "$ICON_PATH"
+          if [ -z "$ICON_PATH" ]; then
+            echo "ERROR: Could not extract compiled res/ icon path from aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
           unzip -l "$FINAL_APK" > /tmp/arm64-apk-contents.txt
-          grep -Fq "classes.dex" /tmp/arm64-apk-contents.txt
-          grep -Fq "resources.arsc" /tmp/arm64-apk-contents.txt
-          grep -Fq "$ICON_PATH" /tmp/arm64-apk-contents.txt
-          grep -Fq "lib/arm64-v8a/libPlay.so" /tmp/arm64-apk-contents.txt
-          grep -Fq "assets/GameConfig.xml" /tmp/arm64-apk-contents.txt
-          ! grep -Fq "lib/armeabi-v7a/libPlay.so" /tmp/arm64-apk-contents.txt
+          {
+            echo "--- Generated Signed ARM64 APK: $FINAL_APK ---"
+            ls -lh "$FINAL_APK"
+            cat /tmp/arm64-apk-contents.txt
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          for required_entry in "classes.dex" "resources.arsc" "$ICON_PATH" "lib/arm64-v8a/libPlay.so" "assets/GameConfig.xml"; do
+            if ! grep -Fq "$required_entry" /tmp/arm64-apk-contents.txt; then
+              echo "ERROR: Required APK entry missing from $FINAL_APK: $required_entry" | tee -a "$LOG_FILE"
+              exit 1
+            fi
+          done
+          if grep -q "lib/armeabi-v7a/libPlay.so" /tmp/arm64-apk-contents.txt; then
+            echo "ERROR: Unexpected armeabi-v7a libPlay.so bundled in ARM64 APK" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a"
           SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/arm64-v8a/libPlay.so"
           unzip -p "$FINAL_APK" "lib/arm64-v8a/libPlay.so" > "$SO_PATH"
+          if [ ! -s "$SO_PATH" ]; then
+            echo "ERROR: Extracted lib/arm64-v8a/libPlay.so is empty" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
           NDK_LLVM_BIN="$SDK_ROOT/ndk/\${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           NM_BIN="$NDK_LLVM_BIN/llvm-nm"
-          [ -x "$NM_BIN" ] || NM_BIN="$(command -v nm)"
+          if [ ! -x "$NM_BIN" ]; then
+            NM_BIN="$(command -v nm)"
+          fi
+
           readelf -h "$SO_PATH" > /tmp/arm64-elf-header.txt
           readelf --dyn-syms -W "$SO_PATH" > /tmp/arm64-elf-dynsyms.txt
           "$NM_BIN" -D --defined-only "$SO_PATH" > /tmp/arm64-elf-nm.txt
-          grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm64-elf-dynsyms.txt | tee -a "$LOG_FILE" || true
-          grep -qE 'Class:[[:space:]]+ELF64' /tmp/arm64-elf-header.txt
-          grep -qE 'Type:[[:space:]]+DYN' /tmp/arm64-elf-header.txt
-          grep -qE 'Machine:[[:space:]]+AArch64' /tmp/arm64-elf-header.txt
+
+          {
+            echo "--- [arm64-v8a] Verifying lib/arm64-v8a/libPlay.so ELF Header & JNI Exports ---"
+            ls -lh "$SO_PATH"
+            file "$SO_PATH"
+            cat /tmp/arm64-elf-header.txt
+            echo "--- [arm64-v8a] Exported Play! JNI Symbols (readelf --dyn-syms) ---"
+            grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm64-elf-dynsyms.txt || true
+            echo "--- [arm64-v8a] Exported Play! JNI Symbols (nm -D --defined-only) ---"
+            grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm64-elf-nm.txt || true
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          if ! grep -qE 'Class:[[:space:]]+ELF64' /tmp/arm64-elf-header.txt || \\
+             ! grep -qE 'Type:[[:space:]]+DYN' /tmp/arm64-elf-header.txt || \\
+             ! grep -qE 'Machine:[[:space:]]+AArch64' /tmp/arm64-elf-header.txt; then
+            echo "ERROR [arm64-v8a]: libPlay.so failed ELF64 / DYN / AArch64 header verification" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+          echo "--- [arm64-v8a] Checking Required Play! JNI Entry Points ---" | tee -a "$LOG_FILE"
+          MISSING_SYMS=""
           MISSING_COUNT=0
-          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_NativeInterop_saveState Java_com_virtualapplications_play_NativeInterop_loadState Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_BootablesInterop_getBootables Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_InputManager_getVirtualPadItems Java_com_virtualapplications_play_SettingsManager_save Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger Java_com_virtualapplications_play_StatsManager_getFrames Java_com_virtualapplications_play_StatsManager_getDrawCalls Java_com_virtualapplications_play_StatsManager_clearStats Java_com_virtualapplications_play_StatsManager_isProfiling Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
-            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]@]|$)" /tmp/arm64-elf-dynsyms.txt || grep -Eq "[[:space:]][TW][[:space:]]+\${sym}$" /tmp/arm64-elf-nm.txt; then
+          for sym in \\
+            JNI_OnLoad \\
+            Java_com_virtualapplications_play_NativeInterop_setFilesDirPath \\
+            Java_com_virtualapplications_play_NativeInterop_setCacheDirPath \\
+            Java_com_virtualapplications_play_NativeInterop_setAssetManager \\
+            Java_com_virtualapplications_play_NativeInterop_setContentResolver \\
+            Java_com_virtualapplications_play_NativeInterop_createVirtualMachine \\
+            Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated \\
+            Java_com_virtualapplications_play_NativeInterop_bootDiskImage \\
+            Java_com_virtualapplications_play_NativeInterop_loadElf \\
+            Java_com_virtualapplications_play_NativeInterop_setupGsHandler \\
+            Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine \\
+            Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine \\
+            Java_com_virtualapplications_play_NativeInterop_saveState \\
+            Java_com_virtualapplications_play_NativeInterop_loadState \\
+            Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged \\
+            Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath \\
+            Java_com_virtualapplications_play_BootablesInterop_getBootables \\
+            Java_com_virtualapplications_play_InputManager_setButtonState \\
+            Java_com_virtualapplications_play_InputManager_setAxisState \\
+            Java_com_virtualapplications_play_InputManager_getVirtualPadItems \\
+            Java_com_virtualapplications_play_SettingsManager_save \\
+            Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean \\
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean \\
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean \\
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger \\
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger \\
+            Java_com_virtualapplications_play_StatsManager_getFrames \\
+            Java_com_virtualapplications_play_StatsManager_getDrawCalls \\
+            Java_com_virtualapplications_play_StatsManager_clearStats \\
+            Java_com_virtualapplications_play_StatsManager_isProfiling \\
+            Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
+            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]@]|$)" /tmp/arm64-elf-dynsyms.txt || \\
+               grep -Eq "[[:space:]][TW][[:space:]]+\${sym}$" /tmp/arm64-elf-nm.txt; then
               echo "[arm64-v8a] JNI symbol FOUND: $sym" | tee -a "$LOG_FILE"
             else
               echo "[arm64-v8a] JNI symbol MISSING: $sym" | tee -a "$LOG_FILE"
+              MISSING_SYMS="$MISSING_SYMS $sym"
               MISSING_COUNT=$((MISSING_COUNT + 1))
             fi
           done
-          test "$MISSING_COUNT" -eq 0
+
+          if [ "$MISSING_COUNT" -gt 0 ]; then
+            echo "ERROR [arm64-v8a]: JNI symbol verification failed ($MISSING_COUNT missing):$MISSING_SYMS" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/dist/ps2-apk-builder-arm64-v8a.apk" >> "$GITHUB_OUTPUT"
@@ -566,6 +818,7 @@ jobs:
   build_arm32:
     name: Build Android ARM32 (armeabi-v7a)
     needs: preflight
+    if: \${{ github.event_name != 'workflow_dispatch' || inputs.target_abi == 'both' || inputs.target_abi == 'armeabi-v7a' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -608,34 +861,80 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          SDKMANAGER_BIN="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
-          test -x "$SDKMANAGER_BIN"
+          SDKMANAGER_BIN="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            SDKMANAGER_BIN="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER_BIN" ] || [ ! -x "$SDKMANAGER_BIN" ]; then
+            echo "ERROR: sdkmanager executable not found under $SDK_ROOT" | tee -a "$LOG_FILE"
+            exit 1
+          fi
           echo "SDKMANAGER_BIN=$SDKMANAGER_BIN" >> "$GITHUB_ENV"
+
+          {
+            echo "--- Java Version ---"
+            java -version 2>&1
+            javac -version 2>&1
+            echo "--- Accepting Android SDK Licenses (non-interactive) ---"
+            echo "Using sdkmanager: $SDKMANAGER_BIN"
+          } | tee -a "$LOG_FILE"
 
           set +o pipefail
           yes | "$SDKMANAGER_BIN" --licenses 2>&1 | tee -a "$LOG_FILE"
           LICENSE_EXIT="\${PIPESTATUS[1]}"
+          set -o pipefail
+
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "ERROR: sdkmanager --licenses failed with exit code $LICENSE_EXIT" | tee -a "$LOG_FILE"
+            exit "$LICENSE_EXIT"
+          fi
+
+          echo "--- Verifying All Required Android SDK Licenses Are Accepted ---" | tee -a "$LOG_FILE"
+          set +o pipefail
           printf 'n\\n' | "$SDKMANAGER_BIN" --licenses > /tmp/arm32-license-verify.txt 2>&1
           VERIFY_EXIT="\${PIPESTATUS[1]}"
           set -o pipefail
 
           cat /tmp/arm32-license-verify.txt | tee -a "$LOG_FILE"
-          if [ "$LICENSE_EXIT" -ne 0 ] || [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm32-license-verify.txt; then
+          ls -la "$SDK_ROOT/licenses" 2>&1 | tee -a "$LOG_FILE" || true
+
+          if [ "$VERIFY_EXIT" -ne 0 ] || grep -qiE 'not accepted|Review licenses' /tmp/arm32-license-verify.txt; then
             echo "ERROR: Required Android SDK licenses were not accepted." | tee -a "$LOG_FILE"
             exit 1
           fi
 
-      - name: Install Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
+      - name: Install and verify Android SDK 35, Build Tools 34.0.0, NDK 25.2.9519653, and CMake 3.31.1
         shell: bash
         run: |
           set -euo pipefail
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/\${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+
+          echo "--- Installing Android SDK / NDK / CMake packages ---" | tee -a "$LOG_FILE"
           "$SDKMANAGER_BIN" \\
             "platform-tools" \\
             "platforms;android-\${{ env.ANDROID_COMPILE_SDK }}" \\
             "build-tools;\${{ env.ANDROID_BUILD_TOOLS_VERSION }}" \\
             "ndk;\${{ env.ANDROID_NDK_VERSION }}" \\
             "cmake;\${{ env.ANDROID_CMAKE_VERSION }}" < /dev/null 2>&1 | tee -a "$LOG_FILE"
+
+          test -d "$SDK_ROOT/platform-tools"
+          test -d "$SDK_ROOT/platforms/android-\${{ env.ANDROID_COMPILE_SDK }}"
+          test -d "$BUILD_TOOLS_DIR"
+          test -x "$BUILD_TOOLS_DIR/aapt2"
+          test -x "$BUILD_TOOLS_DIR/d8"
+          test -x "$BUILD_TOOLS_DIR/zipalign"
+          test -x "$BUILD_TOOLS_DIR/apksigner"
+          test -d "$SDK_ROOT/ndk/\${{ env.ANDROID_NDK_VERSION }}"
+          test -d "$SDK_ROOT/cmake/\${{ env.ANDROID_CMAKE_VERSION }}"
+
+          {
+            echo "--- Verified Android Toolchain ---"
+            "$BUILD_TOOLS_DIR/aapt2" version
+            "$BUILD_TOOLS_DIR/apksigner" version
+            "$SDK_ROOT/cmake/\${{ env.ANDROID_CMAKE_VERSION }}/bin/cmake" --version
+          } 2>&1 | tee -a "$LOG_FILE"
 
       - name: Initialize official Play! repository and 14 recursive submodules
         shell: bash
@@ -645,6 +944,8 @@ jobs:
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
           chmod +x scripts/setup_play_submodule.sh
           ./scripts/setup_play_submodule.sh 2>&1 | tee -a "$LOG_FILE"
+          test -f third_party/Play-/CMakeLists.txt
+          test -f third_party/Play-/GameConfig.xml
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -654,77 +955,247 @@ jobs:
       - name: Build ARM32 Release APK (:app:assembleArm32Release)
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_GAME_NAME: \${{ inputs.game_name }}
+          INPUT_APP_ID: \${{ inputs.application_id }}
+          INPUT_TARGET_ABI: \${{ inputs.target_abi }}
+          INPUT_ISO_BOOT_TARGET: \${{ inputs.iso_boot_target }}
         run: |
           set -euo pipefail
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          GRADLE_ARGS=("-PplayNdkVersion=\${{ env.ANDROID_NDK_VERSION }}")
+
+          if [ "\${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SAFE_APP_ID="\${INPUT_APP_ID:-com.ps2apkbuilder.app}"
+            if ! [[ "$SAFE_APP_ID" =~ ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$ ]]; then
+              echo "ERROR: Invalid application_id input '$SAFE_APP_ID'" | tee -a "$LOG_FILE"
+              exit 1
+            fi
+            EXACT_ID="false"
+            if [ "\${INPUT_TARGET_ABI:-both}" = "armeabi-v7a" ]; then
+              EXACT_ID="true"
+            fi
+            GRADLE_ARGS+=("-Pps2AppId=$SAFE_APP_ID" "-Pps2ExactAppId=$EXACT_ID")
+            if [ -n "\${INPUT_GAME_NAME:-}" ]; then
+              GRADLE_ARGS+=("-Pps2GameName=$INPUT_GAME_NAME")
+            fi
+            if [ -n "\${INPUT_ISO_BOOT_TARGET:-}" ]; then
+              GRADLE_ARGS+=("-Pps2IsoBootTarget=$INPUT_ISO_BOOT_TARGET")
+            fi
+          fi
+
+          echo "--- Running :app:assembleArm32Release ---" | tee -a "$LOG_FILE"
           gradle :app:assembleArm32Release \\
-            -PplayNdkVersion="\${{ env.ANDROID_NDK_VERSION }}" \\
-            --no-daemon --stacktrace --info 2>&1 | tee -a "$LOG_FILE"
+            "\${GRADLE_ARGS[@]}" \\
+            --no-daemon \\
+            --stacktrace \\
+            --info 2>&1 | tee -a "$LOG_FILE"
 
       - name: Align, sign, and verify ARM32 APK + libPlay.so ELF/JNI
         id: verify_apk
         if: success()
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_APP_ID: \${{ inputs.application_id }}
+          INPUT_TARGET_ABI: \${{ inputs.target_abi }}
+          INPUT_SIGNING_MODE: \${{ inputs.signing_mode }}
         run: |
           set -euo pipefail
           LOG_FILE="\${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
           SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/\${{ env.ANDROID_BUILD_TOOLS_VERSION }}"
+
           RAW_APK=$(find app/build/outputs/apk/arm32/release -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)
-          test -f "$RAW_APK"
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "ERROR: No ARM32 release APK generated under android-project/app/build/outputs/apk/arm32/release/" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           KEYSTORE_PATH="/tmp/ps2-ci-release-arm32.p12"
           KEY_PASS="$(openssl rand -hex 24)"
+          SIGN_ALIAS="ps2apkbuilder"
+          SIGN_DNAME="CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US"
+          if [ "\${INPUT_SIGNING_MODE:-ephemeral-release}" = "debug" ]; then
+            SIGN_ALIAS="androiddebugkey"
+            SIGN_DNAME="CN=Android Debug, O=Android, C=US"
+          fi
           rm -f "$KEYSTORE_PATH"
-          keytool -genkeypair -v -storetype PKCS12 -keystore "$KEYSTORE_PATH" -storepass "$KEY_PASS" -keypass "$KEY_PASS" -alias ps2apkbuilder -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US" >> "$LOG_FILE" 2>&1
+          keytool -genkeypair -v \\
+            -storetype PKCS12 \\
+            -keystore "$KEYSTORE_PATH" \\
+            -storepass "$KEY_PASS" \\
+            -keypass "$KEY_PASS" \\
+            -alias "$SIGN_ALIAS" \\
+            -keyalg RSA \\
+            -keysize 2048 \\
+            -validity 3650 \\
+            -dname "$SIGN_DNAME" >> "$LOG_FILE" 2>&1
 
           ALIGNED_APK="/tmp/ps2-apk-builder-armeabi-v7a-aligned.apk"
           FINAL_APK="\${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-armeabi-v7a.apk"
+          rm -f "$ALIGNED_APK" "$FINAL_APK"
+
           "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
-          "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$ALIGNED_APK" >> "$LOG_FILE" 2>&1
-          "$BUILD_TOOLS_DIR/apksigner" sign --ks "$KEYSTORE_PATH" --ks-pass "pass:$KEY_PASS" --ks-key-alias ps2apkbuilder --key-pass "pass:$KEY_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$FINAL_APK" "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
+          if ! "$BUILD_TOOLS_DIR/zipalign" -c -v 4 "$ALIGNED_APK" >> "$LOG_FILE" 2>&1; then
+            echo "ERROR: Pre-sign zipalign verification failed for $ALIGNED_APK" | tee -a "$LOG_FILE"
+            tail -n 30 "$LOG_FILE"
+            exit 1
+          fi
+
+          "$BUILD_TOOLS_DIR/apksigner" sign \\
+            --ks "$KEYSTORE_PATH" \\
+            --ks-pass "pass:$KEY_PASS" \\
+            --ks-key-alias "$SIGN_ALIAS" \\
+            --key-pass "pass:$KEY_PASS" \\
+            --v1-signing-enabled true \\
+            --v2-signing-enabled true \\
+            --v3-signing-enabled true \\
+            --out "$FINAL_APK" \\
+            "$ALIGNED_APK" 2>&1 | tee -a "$LOG_FILE"
+
           rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
 
+          echo "--- Verifying Signed APK Signature and AAPT2 Badging ---" | tee -a "$LOG_FILE"
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK" 2>&1 | tee -a "$LOG_FILE"
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > /tmp/arm32-badging.txt
-          grep -q "package: name='com.ps2apkbuilder.app.arm32'" /tmp/arm32-badging.txt
-          grep -q "native-code: 'armeabi-v7a'" /tmp/arm32-badging.txt
-          grep -q "application-icon" /tmp/arm32-badging.txt
-          grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm32-badging.txt
+          cat /tmp/arm32-badging.txt | tee -a "$LOG_FILE"
+
+          EXPECTED_PKG="com.ps2apkbuilder.app.arm32"
+          if [ "\${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "\${INPUT_APP_ID:-}" ]; then
+            if [ "\${INPUT_TARGET_ABI:-both}" = "armeabi-v7a" ]; then
+              EXPECTED_PKG="$INPUT_APP_ID"
+            else
+              EXPECTED_PKG="\${INPUT_APP_ID}.arm32"
+            fi
+          fi
+
+          if ! grep -q "package: name='\${EXPECTED_PKG}'" /tmp/arm32-badging.txt; then
+            echo "ERROR: Missing expected package name '\${EXPECTED_PKG}' in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          if ! grep -q "native-code: 'armeabi-v7a'" /tmp/arm32-badging.txt; then
+            echo "ERROR: Missing expected native-code 'armeabi-v7a' in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          if ! grep -q "application-icon" /tmp/arm32-badging.txt; then
+            echo "ERROR: Missing application-icon in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+          if ! grep -q "launchable-activity: name='com.ps2apkbuilder.app.MainActivity'" /tmp/arm32-badging.txt; then
+            echo "ERROR: Missing launchable-activity 'com.ps2apkbuilder.app.MainActivity' in aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
           ICON_PATH=$(grep -E "application-icon|application: " /tmp/arm32-badging.txt | grep -oE "res/[^']+" | head -n 1 || true)
-          test -n "$ICON_PATH"
+          if [ -z "$ICON_PATH" ]; then
+            echo "ERROR: Could not extract compiled res/ icon path from aapt2 badging output" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
           unzip -l "$FINAL_APK" > /tmp/arm32-apk-contents.txt
-          grep -Fq "classes.dex" /tmp/arm32-apk-contents.txt
-          grep -Fq "resources.arsc" /tmp/arm32-apk-contents.txt
-          grep -Fq "$ICON_PATH" /tmp/arm32-apk-contents.txt
-          grep -Fq "lib/armeabi-v7a/libPlay.so" /tmp/arm32-apk-contents.txt
-          grep -Fq "assets/GameConfig.xml" /tmp/arm32-apk-contents.txt
-          ! grep -Fq "lib/arm64-v8a/libPlay.so" /tmp/arm32-apk-contents.txt
+          {
+            echo "--- Generated Signed ARM32 APK: $FINAL_APK ---"
+            ls -lh "$FINAL_APK"
+            cat /tmp/arm32-apk-contents.txt
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          for required_entry in "classes.dex" "resources.arsc" "$ICON_PATH" "lib/armeabi-v7a/libPlay.so" "assets/GameConfig.xml"; do
+            if ! grep -Fq "$required_entry" /tmp/arm32-apk-contents.txt; then
+              echo "ERROR: Required APK entry missing from $FINAL_APK: $required_entry" | tee -a "$LOG_FILE"
+              exit 1
+            fi
+          done
+          if grep -q "lib/arm64-v8a/libPlay.so" /tmp/arm32-apk-contents.txt; then
+            echo "ERROR: Unexpected arm64-v8a libPlay.so bundled in ARM32 APK" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           mkdir -p "\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a"
           SO_PATH="\${GITHUB_WORKSPACE}/build-logs/verified-libs/armeabi-v7a/libPlay.so"
           unzip -p "$FINAL_APK" "lib/armeabi-v7a/libPlay.so" > "$SO_PATH"
+          if [ ! -s "$SO_PATH" ]; then
+            echo "ERROR: Extracted lib/armeabi-v7a/libPlay.so is empty" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
           NDK_LLVM_BIN="$SDK_ROOT/ndk/\${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           NM_BIN="$NDK_LLVM_BIN/llvm-nm"
-          [ -x "$NM_BIN" ] || NM_BIN="$(command -v nm)"
+          if [ ! -x "$NM_BIN" ]; then
+            NM_BIN="$(command -v nm)"
+          fi
+
           readelf -h "$SO_PATH" > /tmp/arm32-elf-header.txt
           readelf --dyn-syms -W "$SO_PATH" > /tmp/arm32-elf-dynsyms.txt
           "$NM_BIN" -D --defined-only "$SO_PATH" > /tmp/arm32-elf-nm.txt
-          grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm32-elf-dynsyms.txt | tee -a "$LOG_FILE" || true
-          grep -qE 'Class:[[:space:]]+ELF32' /tmp/arm32-elf-header.txt
-          grep -qE 'Type:[[:space:]]+DYN' /tmp/arm32-elf-header.txt
-          grep -qE 'Machine:[[:space:]]+ARM' /tmp/arm32-elf-header.txt
+
+          {
+            echo "--- [armeabi-v7a] Verifying lib/armeabi-v7a/libPlay.so ELF Header & JNI Exports ---"
+            ls -lh "$SO_PATH"
+            file "$SO_PATH"
+            cat /tmp/arm32-elf-header.txt
+            echo "--- [armeabi-v7a] Exported Play! JNI Symbols (readelf --dyn-syms) ---"
+            grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm32-elf-dynsyms.txt || true
+            echo "--- [armeabi-v7a] Exported Play! JNI Symbols (nm -D --defined-only) ---"
+            grep -E '(JNI_OnLoad|Java_com_virtualapplications_play_)' /tmp/arm32-elf-nm.txt || true
+          } 2>&1 | tee -a "$LOG_FILE"
+
+          if ! grep -qE 'Class:[[:space:]]+ELF32' /tmp/arm32-elf-header.txt || \\
+             ! grep -qE 'Type:[[:space:]]+DYN' /tmp/arm32-elf-header.txt || \\
+             ! grep -qE 'Machine:[[:space:]]+ARM' /tmp/arm32-elf-header.txt; then
+            echo "ERROR [armeabi-v7a]: libPlay.so failed ELF32 / DYN / ARM header verification" | tee -a "$LOG_FILE"
+            exit 1
+          fi
+
+          echo "--- [armeabi-v7a] Checking Required Play! JNI Entry Points ---" | tee -a "$LOG_FILE"
+          MISSING_SYMS=""
           MISSING_COUNT=0
-          for sym in JNI_OnLoad Java_com_virtualapplications_play_NativeInterop_setFilesDirPath Java_com_virtualapplications_play_NativeInterop_setCacheDirPath Java_com_virtualapplications_play_NativeInterop_setAssetManager Java_com_virtualapplications_play_NativeInterop_setContentResolver Java_com_virtualapplications_play_NativeInterop_createVirtualMachine Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated Java_com_virtualapplications_play_NativeInterop_bootDiskImage Java_com_virtualapplications_play_NativeInterop_loadElf Java_com_virtualapplications_play_NativeInterop_setupGsHandler Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine Java_com_virtualapplications_play_NativeInterop_saveState Java_com_virtualapplications_play_NativeInterop_loadState Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath Java_com_virtualapplications_play_BootablesInterop_getBootables Java_com_virtualapplications_play_InputManager_setButtonState Java_com_virtualapplications_play_InputManager_setAxisState Java_com_virtualapplications_play_InputManager_getVirtualPadItems Java_com_virtualapplications_play_SettingsManager_save Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger Java_com_virtualapplications_play_StatsManager_getFrames Java_com_virtualapplications_play_StatsManager_getDrawCalls Java_com_virtualapplications_play_StatsManager_clearStats Java_com_virtualapplications_play_StatsManager_isProfiling Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
-            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]@]|$)" /tmp/arm32-elf-dynsyms.txt || grep -Eq "[[:space:]][TW][[:space:]]+\${sym}$" /tmp/arm32-elf-nm.txt; then
+          for sym in \\
+            JNI_OnLoad \\
+            Java_com_virtualapplications_play_NativeInterop_setFilesDirPath \\
+            Java_com_virtualapplications_play_NativeInterop_setCacheDirPath \\
+            Java_com_virtualapplications_play_NativeInterop_setAssetManager \\
+            Java_com_virtualapplications_play_NativeInterop_setContentResolver \\
+            Java_com_virtualapplications_play_NativeInterop_createVirtualMachine \\
+            Java_com_virtualapplications_play_NativeInterop_isVirtualMachineCreated \\
+            Java_com_virtualapplications_play_NativeInterop_bootDiskImage \\
+            Java_com_virtualapplications_play_NativeInterop_loadElf \\
+            Java_com_virtualapplications_play_NativeInterop_setupGsHandler \\
+            Java_com_virtualapplications_play_NativeInterop_resumeVirtualMachine \\
+            Java_com_virtualapplications_play_NativeInterop_pauseVirtualMachine \\
+            Java_com_virtualapplications_play_NativeInterop_saveState \\
+            Java_com_virtualapplications_play_NativeInterop_loadState \\
+            Java_com_virtualapplications_play_NativeInterop_notifyPreferencesChanged \\
+            Java_com_virtualapplications_play_BootablesInterop_IsBootableExecutablePath \\
+            Java_com_virtualapplications_play_BootablesInterop_getBootables \\
+            Java_com_virtualapplications_play_InputManager_setButtonState \\
+            Java_com_virtualapplications_play_InputManager_setAxisState \\
+            Java_com_virtualapplications_play_InputManager_getVirtualPadItems \\
+            Java_com_virtualapplications_play_SettingsManager_save \\
+            Java_com_virtualapplications_play_SettingsManager_registerPreferenceBoolean \\
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceBoolean \\
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceBoolean \\
+            Java_com_virtualapplications_play_SettingsManager_getPreferenceInteger \\
+            Java_com_virtualapplications_play_SettingsManager_setPreferenceInteger \\
+            Java_com_virtualapplications_play_StatsManager_getFrames \\
+            Java_com_virtualapplications_play_StatsManager_getDrawCalls \\
+            Java_com_virtualapplications_play_StatsManager_clearStats \\
+            Java_com_virtualapplications_play_StatsManager_isProfiling \\
+            Java_com_virtualapplications_play_StatsManager_getProfilingInfo; do
+            if grep -Eq "FUNC[[:space:]]+(GLOBAL|WEAK)[[:space:]]+(DEFAULT|PROTECTED)[[:space:]]+[0-9]+[[:space:]]+\${sym}([[:space:]@]|$)" /tmp/arm32-elf-dynsyms.txt || \\
+               grep -Eq "[[:space:]][TW][[:space:]]+\${sym}$" /tmp/arm32-elf-nm.txt; then
               echo "[armeabi-v7a] JNI symbol FOUND: $sym" | tee -a "$LOG_FILE"
             else
               echo "[armeabi-v7a] JNI symbol MISSING: $sym" | tee -a "$LOG_FILE"
+              MISSING_SYMS="$MISSING_SYMS $sym"
               MISSING_COUNT=$((MISSING_COUNT + 1))
             fi
           done
-          test "$MISSING_COUNT" -eq 0
+
+          if [ "$MISSING_COUNT" -gt 0 ]; then
+            echo "ERROR [armeabi-v7a]: JNI symbol verification failed ($MISSING_COUNT missing):$MISSING_SYMS" | tee -a "$LOG_FILE"
+            exit 1
+          fi
 
           echo "apk_exists=true" >> "$GITHUB_OUTPUT"
           echo "apk_path=android-project/dist/ps2-apk-builder-armeabi-v7a.apk" >> "$GITHUB_OUTPUT"
@@ -868,17 +1339,32 @@ val hasReleaseSigning = releaseStoreFileProp != null &&
     !releaseKeyAliasProp.isNullOrEmpty() &&
     !releaseKeyPasswordProp.isNullOrEmpty()
 
+val ps2PackageRegex = Regex("^[a-z][a-z0-9_]*(\\\\.[a-z][a-z0-9_]*)+$")
+val ps2AppIdProp = (project.findProperty("ps2AppId") as? String)
+    ?.trim()
+    ?.takeIf { ps2PackageRegex.matches(it) }
+    ?: "com.ps2apkbuilder.app"
+val ps2ExactAppId = ((project.findProperty("ps2ExactAppId") as? String)?.trim()?.equals("true", ignoreCase = true)) == true
+val ps2GameNameProp = (project.findProperty("ps2GameName") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+val ps2IsoBootTargetProp = (project.findProperty("ps2IsoBootTarget") as? String)
+    ?.trim()
+    .orEmpty()
+
 android {
     namespace = "com.ps2apkbuilder.app"
     compileSdk = 35
     buildToolsVersion = "34.0.0"
 
     defaultConfig {
-        applicationId = "com.ps2apkbuilder.app"
+        applicationId = ps2AppIdProp
         minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        manifestPlaceholders["appLabel"] = ps2GameNameProp ?: "@string/app_name"
+        manifestPlaceholders["isoBootTarget"] = ps2IsoBootTargetProp
     }
 
     signingConfigs {
@@ -899,15 +1385,23 @@ android {
     productFlavors {
         create("arm64") {
             dimension = "abi"
-            applicationIdSuffix = ".arm64"
+            if (!ps2ExactAppId) {
+                applicationIdSuffix = ".arm64"
+            }
             versionNameSuffix = "-arm64-v8a"
-            ndk { abiFilters += "arm64-v8a" }
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
         }
         create("arm32") {
             dimension = "abi"
-            applicationIdSuffix = ".arm32"
+            if (!ps2ExactAppId) {
+                applicationIdSuffix = ".arm32"
+            }
             versionNameSuffix = "-armeabi-v7a"
-            ndk { abiFilters += "armeabi-v7a" }
+            ndk {
+                abiFilters += "armeabi-v7a"
+            }
         }
     }
 
@@ -967,6 +1461,8 @@ dependencies {
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.coil.compose)
+
+    debugImplementation(libs.androidx.ui.tooling)
 }`,
     },
     {
@@ -975,6 +1471,8 @@ dependencies {
       language: 'xml',
       content: `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -987,10 +1485,13 @@ dependencies {
         android:hasFragileUserData="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="@string/app_name"
+        android:label="\${appLabel}"
         android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.PS2ApkBuilder">
+        <meta-data
+            android:name="com.ps2apkbuilder.iso_boot_target"
+            android:value="\${isoBootTarget}" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -1027,9 +1528,10 @@ dependencies {
       language: 'kotlin',
       content: `package com.ps2apkbuilder.app
 
-import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -1038,23 +1540,46 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ps2apkbuilder.app.i18n.LocalAppStrings
+import com.ps2apkbuilder.app.i18n.appStringsFor
+import com.ps2apkbuilder.app.settings.AppLanguage
 import com.ps2apkbuilder.app.ui.screens.BuildPipelineScreen
 import com.ps2apkbuilder.app.ui.screens.EngineArchitectureScreen
 import com.ps2apkbuilder.app.ui.screens.ProjectConfigScreen
+import com.ps2apkbuilder.app.ui.screens.SettingsScreen
 import com.ps2apkbuilder.app.ui.theme.Ps2ApkBuilderTheme
+import com.ps2apkbuilder.app.ui.theme.resolveDarkTheme
 import com.ps2apkbuilder.app.ui.viewmodel.BuilderViewModel
 
-enum class BuilderTab(val label: String) {
-    CONFIGURE("Configure"),
-    BUILD("Build"),
-    ENGINE("Engine")
+enum class BuilderTab {
+    CONFIGURE,
+    BUILD,
+    ENGINE,
+    SETTINGS
 }
 
 class MainActivity : ComponentActivity() {
@@ -1064,90 +1589,188 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            Ps2ApkBuilderTheme {
-                val viewModel: BuilderViewModel = viewModel()
-                val uiState by viewModel.uiState.collectAsState()
-                var activeTab by rememberSaveable { mutableStateOf(BuilderTab.CONFIGURE) }
+            val viewModel: BuilderViewModel = viewModel()
+            val uiState by viewModel.uiState.collectAsState()
+            val userSettings by viewModel.userSettings.collectAsState()
 
-                val isoPickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.OpenDocument()
-                ) { uri ->
-                    if (uri != null) {
-                        viewModel.onIsoSelected(uri)
-                    }
+            val isDarkTheme = resolveDarkTheme(userSettings.themeMode)
+            val strings = appStringsFor(userSettings.language)
+            val layoutDirection = if (userSettings.language == AppLanguage.ARABIC) {
+                LayoutDirection.Rtl
+            } else {
+                LayoutDirection.Ltr
+            }
+
+            DisposableEffect(isDarkTheme) {
+                val barStyle = if (isDarkTheme) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                 }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+                onDispose {}
+            }
 
-                val iconPickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.GetContent()
-                ) { uri ->
-                    if (uri != null) viewModel.onCustomIconSelected(uri)
-                }
+            Ps2ApkBuilderTheme(themeMode = userSettings.themeMode) {
+                CompositionLocalProvider(
+                    LocalAppStrings provides strings,
+                    LocalLayoutDirection provides layoutDirection
+                ) {
+                    var activeTab by rememberSaveable { mutableStateOf(BuilderTab.CONFIGURE) }
 
-                Scaffold(
-                    containerColor = Color(0xFF0B0F17),
-                    topBar = {
-                        TopAppBar(
-                            title = { Text("PS2 APK Builder") },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = Color(0xFF0B0F17),
-                                titleContentColor = Color(0xFFF8FAFC)
-                            )
-                        )
-                    },
-                    bottomBar = {
-                        NavigationBar(containerColor = Color(0xFF111827)) {
-                            NavigationBarItem(
-                                selected = activeTab == BuilderTab.CONFIGURE,
-                                onClick = { activeTab = BuilderTab.CONFIGURE },
-                                icon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
-                                label = { Text(BuilderTab.CONFIGURE.label) }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == BuilderTab.BUILD,
-                                onClick = { activeTab = BuilderTab.BUILD },
-                                icon = { Icon(Icons.Outlined.Build, contentDescription = null) },
-                                label = { Text(BuilderTab.BUILD.label) }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == BuilderTab.ENGINE,
-                                onClick = { activeTab = BuilderTab.ENGINE },
-                                icon = { Icon(Icons.Outlined.Memory, contentDescription = null) },
-                                label = { Text(BuilderTab.ENGINE.label) }
-                            )
+                    val isoPickerLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            viewModel.onIsoSelected(uri)
                         }
                     }
-                ) { innerPadding ->
-                    when (activeTab) {
-                        BuilderTab.CONFIGURE -> ProjectConfigScreen(
-                            uiState = uiState,
-                            onPickIsoClick = {
-                                isoPickerLauncher.launch(
-                                    arrayOf(
-                                        "application/x-iso9660-image",
-                                        "application/octet-stream",
-                                        "*/*"
+
+                    val iconPickerLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.GetContent()
+                    ) { uri ->
+                        if (uri != null) {
+                            viewModel.onCustomIconSelected(uri)
+                        }
+                    }
+
+                    Scaffold(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    Text(
+                                        text = strings.appTitle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                },
+                                actions = {
+                                    IconButton(onClick = { activeTab = BuilderTab.SETTINGS }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Settings,
+                                            contentDescription = strings.openSettingsDesc,
+                                            tint = if (activeTab == BuilderTab.SETTINGS) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    titleContentColor = MaterialTheme.colorScheme.onBackground
                                 )
-                            },
-                            onPickIconClick = { iconPickerLauncher.launch("image/*") },
-                            onClearIconClick = { viewModel.onCustomIconSelected(null) },
-                            onGameNameChanged = viewModel::onGameNameChanged,
-                            onPackageNameChanged = viewModel::onPackageNameChanged,
-                            onAbiToggled = viewModel::onAbiToggled,
-                            onNavigateToBuild = { activeTab = BuilderTab.BUILD },
-                            modifier = Modifier.padding(innerPadding)
-                        )
-                        BuilderTab.BUILD -> BuildPipelineScreen(
-                            uiState = uiState,
-                            onRunBuildClick = viewModel::startBuild,
-                            onResetBuildClick = viewModel::resetBuildStatus,
-                            modifier = Modifier.padding(innerPadding)
-                        )
-                        BuilderTab.ENGINE -> EngineArchitectureScreen(
-                            uiState = uiState,
-                            onRefreshClick = viewModel::refreshEngineCapabilities,
-                            modifier = Modifier.padding(innerPadding)
-                        )
+                            )
+                        },
+                        bottomBar = {
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                NavigationBarItem(
+                                    selected = activeTab == BuilderTab.CONFIGURE,
+                                    onClick = { activeTab = BuilderTab.CONFIGURE },
+                                    icon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                                    label = {
+                                        Text(
+                                            text = strings.tabConfigure,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == BuilderTab.BUILD,
+                                    onClick = { activeTab = BuilderTab.BUILD },
+                                    icon = { Icon(Icons.Outlined.Build, contentDescription = null) },
+                                    label = {
+                                        Text(
+                                            text = strings.tabBuild,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == BuilderTab.ENGINE,
+                                    onClick = { activeTab = BuilderTab.ENGINE },
+                                    icon = { Icon(Icons.Outlined.Memory, contentDescription = null) },
+                                    label = {
+                                        Text(
+                                            text = strings.tabEngine,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == BuilderTab.SETTINGS,
+                                    onClick = { activeTab = BuilderTab.SETTINGS },
+                                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                                    label = {
+                                        Text(
+                                            text = strings.tabSettings,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    ) { innerPadding ->
+                        when (activeTab) {
+                            BuilderTab.CONFIGURE -> ProjectConfigScreen(
+                                uiState = uiState,
+                                onPickIsoClick = {
+                                    // Android SAF MIME types for .iso files across OEM file managers
+                                    isoPickerLauncher.launch(
+                                        arrayOf(
+                                            "application/x-iso9660-image",
+                                            "application/octet-stream",
+                                            "*/*"
+                                        )
+                                    )
+                                },
+                                onPickIconClick = {
+                                    iconPickerLauncher.launch("image/*")
+                                },
+                                onClearIconClick = { viewModel.onCustomIconSelected(null) },
+                                onGameNameChanged = viewModel::onGameNameChanged,
+                                onPackageNameChanged = viewModel::onPackageNameChanged,
+                                onAbiToggled = viewModel::onAbiToggled,
+                                onNavigateToBuild = { activeTab = BuilderTab.BUILD },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                            BuilderTab.BUILD -> BuildPipelineScreen(
+                                uiState = uiState,
+                                hasRemoteToken = userSettings.githubToken.isNotBlank(),
+                                signingMode = userSettings.signingMode,
+                                onRunBuildClick = viewModel::startBuild,
+                                onResetBuildClick = viewModel::resetBuildStatus,
+                                onOpenBackendSettings = { activeTab = BuilderTab.SETTINGS },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                            BuilderTab.ENGINE -> EngineArchitectureScreen(
+                                uiState = uiState,
+                                onRefreshClick = viewModel::refreshEngineCapabilities,
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                            BuilderTab.SETTINGS -> SettingsScreen(
+                                userSettings = userSettings,
+                                uiState = uiState,
+                                engineStatus = uiState.engineStatus,
+                                compiledTargetAbi = viewModel.compiledTargetAbi,
+                                onLanguageSelected = viewModel::setLanguage,
+                                onThemeModeSelected = viewModel::setThemeMode,
+                                onSaveRemoteBackend = viewModel::saveRemoteBackendSettings,
+                                onClearGithubToken = viewModel::clearGithubToken,
+                                onSigningModeSelected = viewModel::setSigningMode,
+                                onTestConnection = viewModel::testRemoteBackendConnection,
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
                     }
                 }
             }
@@ -1174,14 +1797,17 @@ data class BuilderUiState(
     val hasPersistableIsoPermission: Boolean = false,
     val isInspectingIso: Boolean = false,
     val isoError: String? = null,
-    val gameName: String = "${safeGameName.replace(/"/g, '\\"')}",
-    val packageName: String = "${safePackageName}",
+    val gameName: String = "",
+    val packageName: String = "com.ps2game.",
     val packageNameError: String? = null,
     val customIconUri: Uri? = null,
-    val targetAbis: Set<EmulatorAbi> = setOf(${abiEnumSetLiteral}),
+    val targetAbis: Set<EmulatorAbi> = setOf(EmulatorAbi.ARM64_V8A, EmulatorAbi.ARMEABI_V7A),
     val engineStatus: EngineStatus? = null,
     val buildStages: List<BuildStageProgress> = emptyList(),
-    val buildOutcome: ApkBuildOutcome = ApkBuildOutcome.Idle
+    val buildOutcome: ApkBuildOutcome = ApkBuildOutcome.Idle,
+    val isTestingBackend: Boolean = false,
+    val backendConnectionMessage: String? = null,
+    val backendConnectionIsError: Boolean = false
 ) {
     val canStartBuild: Boolean
         get() = selectedIsoUri != null &&
@@ -1209,12 +1835,35 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.ps2apkbuilder.app.i18n.appStringsFor
+import com.ps2apkbuilder.app.packager.RemoteGitHubActionsBackend
+import com.ps2apkbuilder.app.settings.AppLanguage
+import com.ps2apkbuilder.app.settings.AppThemeMode
+import com.ps2apkbuilder.app.settings.SettingsRepository
+import com.ps2apkbuilder.app.settings.UserSettings
 import com.ps2apkbuilder.app.ui.model.BuilderUiState
-import com.ps2apkbuilder.emulator.api.*
+import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import com.ps2apkbuilder.emulator.api.IsoHeaderInspector
+import com.ps2apkbuilder.emulator.api.IsoMetadata
+import com.ps2apkbuilder.emulator.api.Ps2EmulatorEngine
 import com.ps2apkbuilder.emulator.ndk.NativePs2EngineAdapter
-import com.ps2apkbuilder.packager.*
+import com.ps2apkbuilder.packager.ApkBuildBackend
+import com.ps2apkbuilder.packager.ApkBuildOutcome
+import com.ps2apkbuilder.packager.ApkBuildPipeline
+import com.ps2apkbuilder.packager.ApkBuildRequest
+import com.ps2apkbuilder.packager.ApkSigningMode
+import com.ps2apkbuilder.packager.BackendEvent
+import com.ps2apkbuilder.packager.ManifestTemplateGenerator
+import com.ps2apkbuilder.packager.RemoteBuildConfig
+import com.ps2apkbuilder.packager.UnconfiguredBuildBackend
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.FileInputStream
@@ -1230,11 +1879,37 @@ class BuilderViewModel(
         private const val KEY_ISO_URI = "preserved_iso_uri"
     }
 
+    private val settingsRepository = SettingsRepository(application)
+    val userSettings: StateFlow<UserSettings> = settingsRepository.settingsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserSettings()
+        )
+
     private val nativeAdapter = NativePs2EngineAdapter(application)
     private val emulatorEngine: Ps2EmulatorEngine = nativeAdapter
+    val compiledTargetAbi: String = nativeAdapter.compiledAbiName()
+
+    private val remoteBackend = RemoteGitHubActionsBackend(application)
+    private val unconfiguredBackend = UnconfiguredBuildBackend()
+
+    private val routingBackend = object : ApkBuildBackend {
+        override val isRemoteBackend: Boolean = true
+        override val backendDisplayName: String = remoteBackend.backendDisplayName
+
+        override fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent> =
+            if (request.remoteConfig.hasToken()) {
+                remoteBackend.buildAndVerifyApk(request)
+            } else {
+                unconfiguredBackend.buildAndVerifyApk(request)
+            }
+    }
+
     private val buildPipeline = ApkBuildPipeline(
         emulatorEngine = emulatorEngine,
-        verifyIsoReadable = { uri -> inspectIsoUri(uri) }
+        verifyIsoReadable = { uriStr -> inspectIsoUri(Uri.parse(uriStr)) },
+        buildBackend = routingBackend
     )
 
     private val _uiState = MutableStateFlow(
@@ -1247,14 +1922,110 @@ class BuilderViewModel(
 
     init {
         refreshEngineCapabilities()
-        savedStateHandle.get<String>(KEY_ISO_URI)?.let { saved ->
-            runCatching { Uri.parse(saved) }.getOrNull()?.let { onIsoSelected(it) }
+        restorePreservedIsoReference()
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            settingsRepository.setLanguage(language)
+            _uiState.update { current ->
+                current.copy(
+                    packageNameError = if (current.packageNameError != null || current.packageName != "com.ps2game.") {
+                        validatePackage(current.packageName, language)
+                    } else {
+                        null
+                    }
+                )
+            }
         }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            settingsRepository.setThemeMode(mode)
+        }
+    }
+
+    fun saveRemoteBackendSettings(owner: String, repo: String, branch: String, token: String?) {
+        viewModelScope.launch {
+            settingsRepository.setRemoteRepository(owner, repo, branch)
+            if (token != null) {
+                settingsRepository.setGithubToken(token)
+            }
+            _uiState.update {
+                it.copy(
+                    backendConnectionMessage = "Saved remote backend settings.",
+                    backendConnectionIsError = false
+                )
+            }
+        }
+    }
+
+    fun clearGithubToken() {
+        viewModelScope.launch {
+            settingsRepository.setGithubToken("")
+            _uiState.update {
+                it.copy(
+                    backendConnectionMessage = "Cleared GitHub token from device storage.",
+                    backendConnectionIsError = false
+                )
+            }
+        }
+    }
+
+    fun setSigningMode(mode: ApkSigningMode) {
+        viewModelScope.launch {
+            settingsRepository.setSigningMode(mode)
+        }
+    }
+
+    fun testRemoteBackendConnection(owner: String, repo: String, branch: String, token: String) {
+        val config = RemoteBuildConfig(
+            owner = owner.trim(),
+            repo = repo.trim(),
+            branch = branch.trim(),
+            githubToken = token.trim()
+        )
+        _uiState.update {
+            it.copy(
+                isTestingBackend = true,
+                backendConnectionMessage = null,
+                backendConnectionIsError = false
+            )
+        }
+        viewModelScope.launch {
+            val result = remoteBackend.testConnection(config)
+            result.onSuccess { summary ->
+                _uiState.update {
+                    it.copy(
+                        isTestingBackend = false,
+                        backendConnectionMessage = summary,
+                        backendConnectionIsError = false
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTestingBackend = false,
+                        backendConnectionMessage = err.message ?: "Connection failed.",
+                        backendConnectionIsError = true
+                    )
+                }
+            }
+        }
+    }
+
+    private fun restorePreservedIsoReference() {
+        val savedUriString = savedStateHandle.get<String>(KEY_ISO_URI) ?: return
+        val restoredUri = runCatching { Uri.parse(savedUriString) }.getOrNull() ?: return
+        onIsoSelected(restoredUri)
     }
 
     fun refreshEngineCapabilities() {
         viewModelScope.launch {
-            val status = withContext(Dispatchers.IO) { emulatorEngine.inspectCapabilities() }
+            val status = withContext(Dispatchers.IO) {
+                emulatorEngine.inspectCapabilities()
+            }
             _uiState.update { it.copy(engineStatus = status) }
         }
     }
@@ -1271,40 +2042,66 @@ class BuilderViewModel(
 
         viewModelScope.launch {
             val context = getApplication<Application>()
-            val hasGrant = try {
+            val strings = appStringsFor(userSettings.value.language)
+            val hasPersistableGrant = try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
                 true
             } catch (_: SecurityException) {
-                false
+                context.contentResolver.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission
+                }
             }
 
-            inspectIsoUri(uri).onSuccess { metadata ->
+            val inspectionResult = inspectIsoUri(uri)
+            inspectionResult.onSuccess { metadata ->
                 savedStateHandle[KEY_ISO_URI] = uri.toString()
+
+                val suggestedTitle = (metadata.volumeIdentifier
+                    ?: metadata.displayName.substringBeforeLast("."))
+                    .replace('_', ' ')
+                    .trim()
+                val slug = suggestedTitle
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "")
+                    .ifEmpty { "ps2title" }
+
                 val validationError = when {
                     !metadata.displayName.endsWith(".iso", ignoreCase = true) ->
-                        "Selected file '\${metadata.displayName}' does not have an .iso extension."
-                    !metadata.hasIso9660Signature || !metadata.isPlayStation2Disc ->
-                        metadata.validationDetail
+                        String.format(strings.invalidExtensionError, metadata.displayName)
+                    !metadata.hasIso9660Signature -> metadata.validationDetail
+                    !metadata.isPlayStation2Disc -> metadata.validationDetail
                     else -> null
                 }
+
                 _uiState.update { current ->
+                    val nextGameName = current.gameName.ifBlank { suggestedTitle }
+                    val nextPackage = if (current.packageName == "com.ps2game.") {
+                        "com.ps2game.$slug"
+                    } else {
+                        current.packageName
+                    }
                     current.copy(
                         selectedIsoUri = uri,
                         selectedIsoMetadata = metadata,
-                        hasPersistableIsoPermission = hasGrant,
+                        hasPersistableIsoPermission = hasPersistableGrant,
                         isInspectingIso = false,
-                        isoError = validationError
+                        isoError = validationError,
+                        gameName = nextGameName,
+                        packageName = nextPackage,
+                        packageNameError = validatePackage(nextPackage, userSettings.value.language)
                     )
                 }
-            }.onFailure { err ->
-                val msg = when (err) {
-                    is SecurityException -> "Permission denied reading the selected ISO file."
-                    is FileNotFoundException -> "Selected ISO file could not be found."
-                    is IOException -> "I/O error reading ISO header: \${err.message}"
-                    else -> err.message ?: "Failed to inspect ISO."
+            }.onFailure { throwable ->
+                val errorMessage = when (throwable) {
+                    is SecurityException -> strings.isoPermissionDeniedError
+                    is FileNotFoundException -> strings.isoNotFoundError
+                    is IOException ->
+                        "\${strings.isoIoErrorPrefix}: \${throwable.message ?: "unreadable stream"}."
+                    else ->
+                        throwable.message ?: strings.isoInspectFailedError
                 }
                 _uiState.update {
                     it.copy(
@@ -1312,7 +2109,7 @@ class BuilderViewModel(
                         selectedIsoMetadata = null,
                         hasPersistableIsoPermission = false,
                         isInspectingIso = false,
-                        isoError = msg
+                        isoError = errorMessage
                     )
                 }
             }
@@ -1323,15 +2120,26 @@ class BuilderViewModel(
         runCatching {
             val context = getApplication<Application>()
             val resolver = context.contentResolver
+
             var displayName: String? = null
             var exactSize = -1L
 
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (nIdx >= 0 && !c.isNull(nIdx)) displayName = c.getString(nIdx)
-                    if (sIdx >= 0 && !c.isNull(sIdx)) exactSize = c.getLong(sIdx)
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        exactSize = cursor.getLong(sizeIdx)
+                    }
                 }
             }
 
@@ -1339,58 +2147,91 @@ class BuilderViewModel(
             val resolvedName = displayName ?: doc?.name ?: uri.lastPathSegment ?: "unknown.iso"
             val resolvedPath = resolveDisplayPath(uri, resolvedName)
 
-            val pfd = try { resolver.openFileDescriptor(uri, "r") } catch (_: FileNotFoundException) { null }
+            val pfd = try {
+                resolver.openFileDescriptor(uri, "r")
+            } catch (_: FileNotFoundException) {
+                null
+            }
+
             if (pfd != null) {
                 pfd.use { descriptor ->
-                    val size = if (exactSize > 0L) exactSize else descriptor.statSize.takeIf { it > 0L } ?: (doc?.length() ?: 0L)
+                    val statSize = descriptor.statSize
+                    val finalSize = when {
+                        exactSize > 0L -> exactSize
+                        statSize > 0L -> statSize
+                        else -> doc?.length() ?: 0L
+                    }
                     FileInputStream(descriptor.fileDescriptor).use { fis ->
-                        return@runCatching IsoHeaderInspector.inspectChannel(fis.channel, resolvedName, resolvedPath, size)
+                        return@runCatching IsoHeaderInspector.inspectChannel(
+                            channel = fis.channel,
+                            displayName = resolvedName,
+                            filePath = resolvedPath,
+                            sizeBytes = finalSize
+                        )
                     }
                 }
             } else {
-                val size = if (exactSize > 0L) exactSize else (doc?.length() ?: 0L)
+                val finalSize = if (exactSize > 0L) exactSize else (doc?.length() ?: 0L)
                 resolver.openInputStream(uri)?.use { stream ->
-                    return@runCatching IsoHeaderInspector.inspectStream(stream, resolvedName, resolvedPath, size)
+                    return@runCatching IsoHeaderInspector.inspectStream(
+                        inputStream = stream,
+                        displayName = resolvedName,
+                        filePath = resolvedPath,
+                        sizeBytes = finalSize
+                    )
                 } ?: throw FileNotFoundException("Unable to open readable stream for $uri")
             }
         }
     }
 
     private fun resolveDisplayPath(uri: Uri, fallbackName: String): String {
-        if (uri.scheme == "file") return uri.path ?: fallbackName
+        if (uri.scheme == "file") {
+            return uri.path ?: fallbackName
+        }
         return try {
             if (DocumentsContract.isDocumentUri(getApplication(), uri)) {
                 val docId = DocumentsContract.getDocumentId(uri)
                 when {
-                    docId.startsWith("primary:") -> "/storage/emulated/0/\${docId.removePrefix("primary:")}"
-                    docId.startsWith("raw:") -> docId.removePrefix("raw:")
+                    docId.startsWith("primary:") ->
+                        "/storage/emulated/0/\${docId.removePrefix("primary:")}"
+                    docId.startsWith("raw:") ->
+                        docId.removePrefix("raw:")
                     else -> uri.toString()
                 }
-            } else uri.toString()
+            } else {
+                uri.toString()
+            }
         } catch (_: Exception) {
             uri.toString()
         }
     }
 
-    fun onGameNameChanged(value: String) = _uiState.update { it.copy(gameName = value) }
+    fun onGameNameChanged(value: String) {
+        _uiState.update { it.copy(gameName = value) }
+    }
 
     fun onPackageNameChanged(value: String) {
         _uiState.update {
             it.copy(
                 packageName = value,
-                packageNameError = if (ManifestTemplateGenerator.isValidPackageName(value)) null
-                else "Use reverse-domain syntax (e.g. com.ps2game.title)"
+                packageNameError = validatePackage(value, userSettings.value.language)
             )
         }
     }
 
-    fun onCustomIconSelected(uri: Uri?) = _uiState.update { it.copy(customIconUri = uri) }
+    fun onCustomIconSelected(uri: Uri?) {
+        _uiState.update { it.copy(customIconUri = uri) }
+    }
 
     fun onAbiToggled(abi: EmulatorAbi) {
         _uiState.update { current ->
-            val next = current.targetAbis.toMutableSet()
-            if (next.contains(abi)) next.remove(abi) else next.add(abi)
-            current.copy(targetAbis = next)
+            val updated = current.targetAbis.toMutableSet()
+            if (updated.contains(abi)) {
+                updated.remove(abi)
+            } else {
+                updated.add(abi)
+            }
+            current.copy(targetAbis = updated)
         }
     }
 
@@ -1398,18 +2239,26 @@ class BuilderViewModel(
         val state = _uiState.value
         val isoUri = state.selectedIsoUri ?: return
         val metadata = state.selectedIsoMetadata ?: return
+        val currentSettings = userSettings.value
+
         val request = ApkBuildRequest(
-            isoUri = isoUri,
+            isoUri = isoUri.toString(),
             isoMetadata = metadata,
             gameName = state.gameName,
             packageName = state.packageName,
-            customIconUri = state.customIconUri,
-            targetAbis = state.targetAbis
+            customIconUri = state.customIconUri?.toString(),
+            targetAbis = state.targetAbis,
+            signingMode = currentSettings.signingMode,
+            remoteConfig = currentSettings.toRemoteBuildConfig()
         )
+
         viewModelScope.launch {
             buildPipeline.execute(request).collect { snapshot ->
                 _uiState.update {
-                    it.copy(buildStages = snapshot.stages, buildOutcome = snapshot.outcome)
+                    it.copy(
+                        buildStages = snapshot.stages,
+                        buildOutcome = snapshot.outcome
+                    )
                 }
             }
         }
@@ -1417,7 +2266,20 @@ class BuilderViewModel(
 
     fun resetBuildStatus() {
         _uiState.update {
-            it.copy(buildStages = buildPipeline.initialStages(), buildOutcome = ApkBuildOutcome.Idle)
+            it.copy(
+                buildStages = buildPipeline.initialStages(),
+                buildOutcome = ApkBuildOutcome.Idle
+            )
+        }
+    }
+
+    private fun validatePackage(pkg: String, language: AppLanguage): String? {
+        val strings = appStringsFor(language)
+        if (pkg.isBlank()) return strings.packageRequiredError
+        return if (ManifestTemplateGenerator.isValidPackageName(pkg)) {
+            null
+        } else {
+            strings.packageSyntaxError
         }
     }
 }`,
@@ -1575,30 +2437,78 @@ fun ProjectConfigScreen(
       content: `package com.ps2apkbuilder.app.ui.screens
 
 import android.content.Intent
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.ps2apkbuilder.app.i18n.LocalAppStrings
 import com.ps2apkbuilder.app.runtime.PlayGameActivity
 import com.ps2apkbuilder.app.ui.model.BuilderUiState
 import com.ps2apkbuilder.emulator.api.EngineStatus
 import com.ps2apkbuilder.packager.ApkBuildOutcome
+import com.ps2apkbuilder.packager.ApkSigningMode
+import com.ps2apkbuilder.packager.StepStatus
 
 @Composable
 fun BuildPipelineScreen(
     uiState: BuilderUiState,
+    hasRemoteToken: Boolean,
+    signingMode: ApkSigningMode,
     onRunBuildClick: () -> Unit,
     onResetBuildClick: () -> Unit,
+    onOpenBackendSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     val isPlayReady = uiState.engineStatus is EngineStatus.Ready
+    val progressValue = when (val outcome = uiState.buildOutcome) {
+        is ApkBuildOutcome.Idle -> 0f
+        is ApkBuildOutcome.InProgress -> outcome.overallProgress
+        is ApkBuildOutcome.Succeeded -> 1f
+        is ApkBuildOutcome.Failed -> {
+            val passedCount = uiState.buildStages.count { it.status == StepStatus.PASSED }
+            passedCount.toFloat() / uiState.buildStages.size.coerceAtLeast(1)
+        }
+    }
+    val progressPercent = (progressValue * 100f).toInt().coerceIn(0, 100)
 
     Column(
         modifier = modifier
@@ -1607,7 +2517,110 @@ fun BuildPipelineScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("APK Build Pipeline", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            text = strings.buildHeadline,
+            style = MaterialTheme.typography.headlineSmall
+        )
+
+        // Remote Gradle Backend Status Banner
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (hasRemoteToken) Color(0xFF1D4ED8) else MaterialTheme.colorScheme.outline
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (hasRemoteToken) Icons.Outlined.CloudDone else Icons.Outlined.CloudQueue,
+                    contentDescription = null,
+                    tint = if (hasRemoteToken) Color(0xFF3B82F6) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (hasRemoteToken) strings.backendConnectedBadge else strings.backendMissingTokenBadge,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (!hasRemoteToken) {
+                    OutlinedButton(onClick = onOpenBackendSettings) {
+                        Text(strings.openBackendSettingsBtn)
+                    }
+                }
+            }
+        }
+
+        // Target Summary Card
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = uiState.gameName.ifBlank { strings.noGameTitle },
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$progressPercent%",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = uiState.packageName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "\${strings.abisPrefix}: \${uiState.targetAbis.joinToString(", ") { it.abiName }} · \${strings.signingModePrefix}: \${signingMode.workflowValue}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                val activeNote = (uiState.buildOutcome as? ApkBuildOutcome.InProgress)?.statusNote
+                if (!activeNote.isNullOrBlank()) {
+                    Text(
+                        text = activeNote,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { progressValue },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                )
+            }
+        }
 
         uiState.buildStages.forEach { stage ->
             Surface(
@@ -1616,28 +2629,206 @@ fun BuildPipelineScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(stage.status.name)
-                    Column {
-                        Text(stage.title, style = MaterialTheme.typography.titleMedium)
-                        Text(stage.detailMessage ?: stage.description)
+                    when (stage.status) {
+                        StepStatus.PENDING, StepStatus.BLOCKED -> Icon(
+                            imageVector = Icons.Outlined.HourglassEmpty,
+                            contentDescription = stage.status.name,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        StepStatus.RUNNING -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                        StepStatus.PASSED -> Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = strings.stagePassed,
+                            tint = Color(0xFF22C55E),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        StepStatus.FAILED -> Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = strings.stageFailed,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.stageTitle(stage.id, stage.title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stage.detailMessage ?: strings.stageDescription(stage.id, stage.description),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (stage.status == StepStatus.FAILED) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
                     }
                 }
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (uiState.buildOutcome is ApkBuildOutcome.Failed) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "\${strings.buildHaltedPrefix} \${uiState.buildOutcome.failedStage.name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = "\${strings.errorCodePrefix}: \${uiState.buildOutcome.errorCode.name}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Text(
+                        text = uiState.buildOutcome.reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        text = "\${strings.nextStepPrefix}: \${uiState.buildOutcome.remediation}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (uiState.buildOutcome is ApkBuildOutcome.Succeeded) {
+            val report = uiState.buildOutcome.report
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF0F2419),
+                border = BorderStroke(1.dp, Color(0xFF22C55E))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.VerifiedUser,
+                            contentDescription = null,
+                            tint = Color(0xFF22C55E),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = strings.apkVerifiedTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color(0xFF4ADE80)
+                        )
+                    }
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = "\${strings.outputApkPathLabel}: \${report.outputApkPath}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFE2E8F0)
+                        )
+                        if (report.additionalApkPaths.isNotEmpty()) {
+                            report.additionalApkPaths.forEach { extra ->
+                                Text(
+                                    text = "+ $extra",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFFCBD5E1)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "\${strings.apkSizeLabel}: \${report.apkSizeBytes} \${strings.bytesUnit} (\${String.format("%.2f MB", report.apkSizeBytes / (1024.0 * 1024.0))})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Text(
+                            text = "\${strings.verifiedAbisLabel}: \${report.verifiedAbis.joinToString { it.abiName }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        if (!report.certificateSha256.isNullOrBlank()) {
+                            Text(
+                                text = "\${strings.certSha256Label}: \${report.certificateSha256}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        if (!report.remoteRunUrl.isNullOrBlank()) {
+                            Text(
+                                text = "\${strings.remoteRunUrlLabel}: \${report.remoteRunUrl}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF60A5FA)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "\${strings.standaloneLimitationTitle}: \${report.standaloneIsoLimitation}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFDE68A)
+                    )
+                }
+            }
+        }
+
+        val isBuilding = uiState.buildOutcome is ApkBuildOutcome.InProgress
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Button(
                 onClick = onRunBuildClick,
-                enabled = uiState.canStartBuild && uiState.buildOutcome !is ApkBuildOutcome.InProgress,
-                modifier = Modifier.weight(1f).height(50.dp)
+                enabled = uiState.canStartBuild && !isBuilding,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Run Verification & Build")
+                Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isBuilding) strings.buildingBtn else strings.runBuildBtn)
             }
-            OutlinedButton(onClick = onResetBuildClick, modifier = Modifier.height(50.dp)) {
-                Text("Reset")
+
+            OutlinedButton(
+                onClick = onResetBuildClick,
+                enabled = !isBuilding,
+                modifier = Modifier.height(50.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(strings.resetBtn)
             }
         }
 
@@ -1652,14 +2843,1902 @@ fun BuildPipelineScreen(
                 context.startActivity(intent)
             },
             enabled = uiState.canStartBuild && isPlayReady,
-            modifier = Modifier.fillMaxWidth().height(48.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(12.dp)
         ) {
             Icon(Icons.Outlined.SportsEsports, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                if (isPlayReady) "Launch Selected ISO in Play! Runtime"
-                else "Launch ISO Requires Compiled libPlay.so"
+                if (isPlayReady) strings.launchIsoReadyBtn
+                else strings.launchIsoMissingLibBtn
             )
+        }
+    }
+}`,
+    },
+    {
+      path: 'app/src/main/java/com/ps2apkbuilder/app/packager/RemoteGitHubActionsBackend.kt',
+      module: ':app',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.app.packager
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import com.ps2apkbuilder.packager.ApkArchiveVerifier
+import com.ps2apkbuilder.packager.ApkBuildBackend
+import com.ps2apkbuilder.packager.ApkBuildRequest
+import com.ps2apkbuilder.packager.BackendEvent
+import com.ps2apkbuilder.packager.BuildErrorCode
+import com.ps2apkbuilder.packager.BuildStageId
+import com.ps2apkbuilder.packager.RemoteBuildConfig
+import com.ps2apkbuilder.packager.StepStatus
+import com.ps2apkbuilder.packager.VerifiedApkReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.zip.ZipInputStream
+
+/**
+ * Real remote Gradle + Android SDK/NDK APK build backend powered by GitHub Actions
+ * (\`workflow_dispatch\` on \`.github/workflows/build-android.yml\`).
+ *
+ * Security & verification guarantees:
+ * - Validates repository identifiers before constructing API URLs.
+ * - Drops \`Authorization\` headers whenever redirected off \`api.github.com\` (e.g. Azure Blob artifact URLs).
+ * - Confines extracted ZIP entries with Zip-Slip canonical path checking.
+ * - Verifies every downloaded APK via [ApkArchiveVerifier] and Android [PackageManager] certificates.
+ */
+class RemoteGitHubActionsBackend(
+    private val context: Context
+) : ApkBuildBackend {
+
+    override val isRemoteBackend: Boolean = true
+    override val backendDisplayName: String = "Remote Gradle Runner · GitHub Actions"
+
+    companion object {
+        private const val API_BASE = "https://api.github.com"
+        private const val CONNECT_TIMEOUT_MS = 20_000
+        private const val READ_TIMEOUT_MS = 30_000
+        private const val DOWNLOAD_TIMEOUT_MS = 180_000
+        private const val POLL_INTERVAL_MS = 4_000L
+        private const val MAX_RUN_DISCOVERY_ATTEMPTS = 12
+        private const val MAX_POLL_ITERATIONS = 675 // ~45 minutes
+    }
+
+    suspend fun testConnection(config: RemoteBuildConfig): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!config.isRepositoryValid()) {
+                throw IllegalArgumentException("Repository owner, name, branch, or workflow filename contains invalid characters.")
+            }
+            if (!config.hasToken()) {
+                throw IllegalStateException("GitHub Personal Access Token is required to dispatch workflows and download artifacts.")
+            }
+            val owner = config.owner.trim()
+            val repo = config.repo.trim()
+            val workflow = config.workflowFile.trim()
+            val url = "$API_BASE/repos/$owner/$repo/actions/workflows/$workflow"
+            val resp = httpGetJson(url, config.githubToken.trim())
+            if (resp.statusCode == 401 || resp.statusCode == 403) {
+                throw SecurityException("GitHub rejected token (HTTP \${resp.statusCode}). Ensure workflow / Actions read-write permissions are granted.")
+            }
+            if (resp.statusCode !in 200..299) {
+                throw IllegalStateException("Workflow lookup failed (HTTP \${resp.statusCode}): $owner/$repo/$workflow.")
+            }
+            val json = JSONObject(resp.body)
+            val name = json.optString("name", workflow)
+            val state = json.optString("state", "active")
+            "Connected to $owner/$repo ($name · $state)"
+        }
+    }
+
+    override fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent> = flow {
+        val config = request.remoteConfig
+        if (!config.isRepositoryValid()) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.COMPILING_RESOURCES,
+                    errorCode = BuildErrorCode.BACKEND_NOT_CONFIGURED,
+                    reason = "Invalid remote repository settings (\${config.owner}/\${config.repo}).",
+                    remediation = "Open Settings -> Remote Gradle Build Backend and enter valid GitHub owner, repository, and branch identifiers."
+                )
+            )
+            return@flow
+        }
+
+        if (!config.hasToken()) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.COMPILING_RESOURCES,
+                    errorCode = BuildErrorCode.MISSING_ANDROID_SDK,
+                    reason = "No local Android SDK/AAPT2/D8 toolchain exists on-device and no GitHub Actions token is configured.",
+                    remediation = "Open Settings -> Remote Gradle Build Backend and add a GitHub token with Actions/Workflow access."
+                )
+            )
+            return@flow
+        }
+
+        val owner = config.owner.trim()
+        val repo = config.repo.trim()
+        val branch = config.branch.trim()
+        val workflowFile = config.workflowFile.trim()
+        val token = config.githubToken.trim()
+
+        val targetAbiInput = when {
+            request.targetAbis.contains(EmulatorAbi.ARM64_V8A) &&
+                request.targetAbis.contains(EmulatorAbi.ARMEABI_V7A) -> "both"
+            request.targetAbis.contains(EmulatorAbi.ARM64_V8A) -> "arm64-v8a"
+            else -> "armeabi-v7a"
+        }
+
+        val sanitizedGameName = sanitizeInput(request.gameName, 80).ifEmpty { "PS2 Game" }
+        val sanitizedIsoTarget = sanitizeInput(
+            request.isoMetadata.bootExecutable ?: request.isoMetadata.volumeIdentifier ?: "",
+            80
+        )
+
+        emit(
+            BackendEvent.StageUpdate(
+                stage = BuildStageId.COMPILING_RESOURCES,
+                status = StepStatus.RUNNING,
+                detail = "Dispatching $workflowFile on $owner/$repo ($branch) for $targetAbiInput...",
+                overallProgress = 0.22f,
+                statusNote = "Dispatching GitHub Actions workflow..."
+            )
+        )
+
+        val dispatchEpochMs = System.currentTimeMillis()
+        val dispatchPayload = JSONObject().apply {
+            put("ref", branch)
+            put(
+                "inputs",
+                JSONObject().apply {
+                    put("game_name", sanitizedGameName)
+                    put("application_id", request.packageName.trim())
+                    put("target_abi", targetAbiInput)
+                    put("iso_boot_target", sanitizedIsoTarget)
+                    put("signing_mode", request.signingMode.workflowValue)
+                }
+            )
+        }
+
+        val dispatchUrl = "$API_BASE/repos/$owner/$repo/actions/workflows/$workflowFile/dispatches"
+        val dispatchResponse = try {
+            httpPostJson(dispatchUrl, token, dispatchPayload.toString())
+        } catch (err: Exception) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.COMPILING_RESOURCES,
+                    errorCode = BuildErrorCode.GRADLE_EXECUTION_FAILURE,
+                    reason = "Network error dispatching remote Gradle build: \${err.message}",
+                    remediation = "Check internet connectivity and retry."
+                )
+            )
+            return@flow
+        }
+
+        if (dispatchResponse.statusCode == 401 || dispatchResponse.statusCode == 403) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.COMPILING_RESOURCES,
+                    errorCode = BuildErrorCode.BACKEND_NOT_CONFIGURED,
+                    reason = "GitHub Actions authorization failed (HTTP \${dispatchResponse.statusCode}).",
+                    remediation = "Update your GitHub token in Settings with Actions (read & write) and workflow dispatch scope."
+                )
+            )
+            return@flow
+        }
+
+        if (dispatchResponse.statusCode !in listOf(200, 201, 204)) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.COMPILING_RESOURCES,
+                    errorCode = BuildErrorCode.BACKEND_NOT_CONFIGURED,
+                    reason = "GitHub Actions refused workflow_dispatch (HTTP \${dispatchResponse.statusCode}).",
+                    remediation = "Verify branch '$branch' has '.github/workflows/$workflowFile' with workflow_dispatch enabled."
+                )
+            )
+            return@flow
+        }
+
+        // Discover the created workflow run
+        var runId: Long? = null
+        var runUrl: String? = null
+        for (attempt in 0 until MAX_RUN_DISCOVERY_ATTEMPTS) {
+            delay(2_500L)
+            val runsUrl = "$API_BASE/repos/$owner/$repo/actions/runs?event=workflow_dispatch&branch=$branch&per_page=10"
+            val runsResp = runCatching { httpGetJson(runsUrl, token) }.getOrNull()
+            if (runsResp != null && runsResp.statusCode in 200..299) {
+                val runs = JSONObject(runsResp.body).optJSONArray("workflow_runs")
+                if (runs != null) {
+                    for (i in 0 until runs.length()) {
+                        val r = runs.getJSONObject(i)
+                        val createdStr = r.optString("created_at", "")
+                        val createdMs = runCatching { Instant.parse(createdStr).toEpochMilli() }.getOrDefault(0L)
+                        if (createdMs >= dispatchEpochMs - 20_000L) {
+                            runId = r.getLong("id")
+                            runUrl = r.optString("html_url", null)
+                            break
+                        }
+                    }
+                }
+            }
+            if (runId != null) break
+        }
+
+        if (runId == null) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.COMPILING_RESOURCES,
+                    errorCode = BuildErrorCode.GRADLE_EXECUTION_FAILURE,
+                    reason = "Workflow dispatch succeeded, but the GitHub Actions run ID could not be located within timeout.",
+                    remediation = "Inspect https://github.com/$owner/$repo/actions and check whether Actions are enabled."
+                )
+            )
+            return@flow
+        }
+
+        var highestStage = BuildStageId.COMPILING_RESOURCES
+        val emittedPassed = mutableSetOf<BuildStageId>()
+        var runConclusion: String? = null
+
+        suspend fun markStagesBeforeAsPassed(upToInclusive: BuildStageId) {
+            val order = listOf(
+                BuildStageId.COMPILING_RESOURCES,
+                BuildStageId.COMPILING_DEX,
+                BuildStageId.INTEGRATING_NATIVE_LIBRARIES,
+                BuildStageId.ASSEMBLING_APK,
+                BuildStageId.ALIGNING_APK,
+                BuildStageId.SIGNING_APK
+            )
+            val targetIdx = order.indexOf(upToInclusive)
+            if (targetIdx < 0) return
+            for (idx in 0 until targetIdx) {
+                val st = order[idx]
+                if (emittedPassed.add(st)) {
+                    emit(
+                        BackendEvent.StageUpdate(
+                            stage = st,
+                            status = StepStatus.PASSED,
+                            detail = "Completed on remote GitHub Actions runner (Run #$runId).",
+                            overallProgress = progressForStage(st),
+                            statusNote = "Run #$runId · \${st.name}"
+                        )
+                    )
+                }
+            }
+        }
+
+        // Poll jobs and steps until completion
+        for (iteration in 0 until MAX_POLL_ITERATIONS) {
+            val runResp = runCatching {
+                httpGetJson("$API_BASE/repos/$owner/$repo/actions/runs/$runId", token)
+            }.getOrNull()
+
+            if (runResp != null && runResp.statusCode in 200..299) {
+                val runJson = JSONObject(runResp.body)
+                val status = runJson.optString("status", "queued")
+                val conclusion = runJson.optString("conclusion", "")
+                if (runUrl.isNullOrBlank()) {
+                    runUrl = runJson.optString("html_url", null)
+                }
+
+                val jobsResp = runCatching {
+                    httpGetJson("$API_BASE/repos/$owner/$repo/actions/runs/$runId/jobs?per_page=20", token)
+                }.getOrNull()
+
+                var activeStage = highestStage
+                var activeDetail = "Remote Gradle runner status: $status"
+                var failedStepName: String? = null
+                var failedJobName: String? = null
+
+                if (jobsResp != null && jobsResp.statusCode in 200..299) {
+                    val jobs = JSONObject(jobsResp.body).optJSONArray("jobs") ?: JSONArray()
+                    for (j in 0 until jobs.length()) {
+                        val job = jobs.getJSONObject(j)
+                        val jobName = job.optString("name", "")
+                        val jobConclusion = job.optString("conclusion", "")
+                        val steps = job.optJSONArray("steps") ?: JSONArray()
+                        for (s in 0 until steps.length()) {
+                            val step = steps.getJSONObject(s)
+                            val stepName = step.optString("name", "")
+                            val stepStatus = step.optString("status", "")
+                            val stepConclusion = step.optString("conclusion", "")
+                            val mapped = mapStepToStage(stepName)
+
+                            if (stepStatus == "in_progress" || stepConclusion == "success") {
+                                if (mapped.ordinal >= activeStage.ordinal && mapped.ordinal <= BuildStageId.SIGNING_APK.ordinal) {
+                                    activeStage = mapped
+                                    activeDetail = "$jobName · $stepName ($stepStatus)"
+                                }
+                            }
+                            if (stepConclusion == "failure") {
+                                failedStepName = stepName
+                                failedJobName = jobName
+                                activeStage = mapped
+                                break
+                            }
+                        }
+                        if (failedStepName == null && jobConclusion == "failure") {
+                            failedJobName = jobName
+                        }
+                    }
+                }
+
+                if (activeStage.ordinal > highestStage.ordinal) {
+                    highestStage = activeStage
+                }
+                markStagesBeforeAsPassed(highestStage)
+
+                emit(
+                    BackendEvent.StageUpdate(
+                        stage = highestStage,
+                        status = StepStatus.RUNNING,
+                        detail = activeDetail,
+                        overallProgress = progressForStage(highestStage),
+                        statusNote = "GitHub Run #$runId · $activeDetail"
+                    )
+                )
+
+                if (status == "completed") {
+                    runConclusion = conclusion
+                    if (conclusion != "success") {
+                        val (errStage, errCode, remediation) = mapFailure(
+                            failedJobName,
+                            failedStepName,
+                            highestStage,
+                            runUrl
+                        )
+                        emit(
+                            BackendEvent.Failed(
+                                failedStage = errStage,
+                                errorCode = errCode,
+                                reason = "Remote build failed (\${conclusion.ifBlank { "error" }})\${
+                                    if (!failedStepName.isNullOrBlank()) " at step '$failedStepName'" else ""
+                                }.",
+                                remediation = remediation
+                            )
+                        )
+                        return@flow
+                    }
+                    break
+                }
+            }
+            delay(POLL_INTERVAL_MS)
+        }
+
+        if (runConclusion != "success") {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = highestStage,
+                    errorCode = BuildErrorCode.GRADLE_EXECUTION_FAILURE,
+                    reason = "Remote Gradle workflow did not finish successfully within the polling window.",
+                    remediation = "Open \${runUrl ?: "https://github.com/$owner/$repo/actions"} to check run status."
+                )
+            )
+            return@flow
+        }
+
+        // All remote compile/assemble/align/sign stages succeeded
+        markStagesBeforeAsPassed(BuildStageId.DOWNLOADING_APK)
+        if (emittedPassed.add(BuildStageId.SIGNING_APK)) {
+            emit(
+                BackendEvent.StageUpdate(
+                    stage = BuildStageId.SIGNING_APK,
+                    status = StepStatus.PASSED,
+                    detail = "Remote apksigner (v1/v2/v3) & badging checks passed.",
+                    overallProgress = 0.85f,
+                    statusNote = "Fetching signed APK artifact..."
+                )
+            )
+        }
+
+        // Stage 9: Downloading APK artifact(s)
+        emit(
+            BackendEvent.StageUpdate(
+                stage = BuildStageId.DOWNLOADING_APK,
+                status = StepStatus.RUNNING,
+                detail = "Querying GitHub Actions artifacts for Run #$runId...",
+                overallProgress = 0.88f,
+                statusNote = "Downloading APK artifact ZIP..."
+            )
+        )
+
+        val artifactsResp = runCatching {
+            httpGetJson("$API_BASE/repos/$owner/$repo/actions/runs/$runId/artifacts", token)
+        }.getOrNull()
+
+        if (artifactsResp == null || artifactsResp.statusCode !in 200..299) {
+            emit(
+                BackendEvent.Failed(
+                    failedStage = BuildStageId.DOWNLOADING_APK,
+                    errorCode = BuildErrorCode.ARTIFACT_DOWNLOAD_FAILURE,
+                    reason = "Failed to list workflow artifacts for Run #$runId (HTTP \${artifactsResp?.statusCode ?: 0}).",
+                    remediation = "Inspect $runUrl and confirm APK upload steps completed."
+                )
+            )
+            return@flow
+        }
+
+        val artifactsJson = JSONObject(artifactsResp.body).optJSONArray("artifacts") ?: JSONArray()
+        val expectedArtifacts = mutableListOf<Pair<EmulatorAbi, String>>()
+        if (request.targetAbis.contains(EmulatorAbi.ARM64_V8A)) {
+            expectedArtifacts += EmulatorAbi.ARM64_V8A to "ps2-apk-builder-arm64"
+        }
+        if (request.targetAbis.contains(EmulatorAbi.ARMEABI_V7A)) {
+            expectedArtifacts += EmulatorAbi.ARMEABI_V7A to "ps2-apk-builder-arm32"
+        }
+
+        val outputRoot = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+            "ps2-apk-builder/\${request.packageName.trim()}"
+        ).apply { mkdirs() }
+
+        val downloadedApks = mutableListOf<Pair<EmulatorAbi, File>>()
+
+        for ((abi, artifactName) in expectedArtifacts) {
+            var archiveUrl: String? = null
+            for (i in 0 until artifactsJson.length()) {
+                val art = artifactsJson.getJSONObject(i)
+                if (art.optString("name") == artifactName && !art.optBoolean("expired", false)) {
+                    archiveUrl = art.optString("archive_download_url", "")
+                    break
+                }
+            }
+            if (archiveUrl.isNullOrBlank()) {
+                emit(
+                    BackendEvent.Failed(
+                        failedStage = BuildStageId.DOWNLOADING_APK,
+                        errorCode = BuildErrorCode.ARTIFACT_DOWNLOAD_FAILURE,
+                        reason = "Artifact '$artifactName' was not found on Run #$runId.",
+                        remediation = "Check workflow artifact logs at \${runUrl ?: "GitHub Actions"}."
+                    )
+                )
+                return@flow
+            }
+
+            val destZip = File(outputRoot, "$artifactName.zip")
+            val dlResult = runCatching {
+                downloadArtifactZipSecure(archiveUrl, token, destZip)
+            }
+            if (dlResult.isFailure || !destZip.isFile || destZip.length() <= 0L) {
+                emit(
+                    BackendEvent.Failed(
+                        failedStage = BuildStageId.DOWNLOADING_APK,
+                        errorCode = BuildErrorCode.ARTIFACT_DOWNLOAD_FAILURE,
+                        reason = "Failed downloading '$artifactName': \${dlResult.exceptionOrNull()?.message ?: "empty response"}",
+                        remediation = "Check network stability and token permissions (Actions read) then retry."
+                    )
+                )
+                return@flow
+            }
+
+            val extractedApk = runCatching {
+                extractFirstApkSafely(destZip, outputRoot, "ps2-\${abi.abiName}.apk")
+            }.getOrNull()
+            destZip.delete()
+
+            if (extractedApk == null || !extractedApk.isFile || extractedApk.length() <= 0L) {
+                emit(
+                    BackendEvent.Failed(
+                        failedStage = BuildStageId.DOWNLOADING_APK,
+                        errorCode = BuildErrorCode.ARTIFACT_DOWNLOAD_FAILURE,
+                        reason = "Downloaded artifact '$artifactName' did not contain a valid non-empty .apk file.",
+                        remediation = "Verify workflow dist/ output in $runUrl."
+                    )
+                )
+                return@flow
+            }
+
+            downloadedApks += abi to extractedApk
+        }
+
+        emit(
+            BackendEvent.StageUpdate(
+                stage = BuildStageId.DOWNLOADING_APK,
+                status = StepStatus.PASSED,
+                detail = "Downloaded \${downloadedApks.size} signed APK file(s) to \${outputRoot.absolutePath}.",
+                overallProgress = 0.93f,
+                statusNote = "Verifying APK integrity and certificates..."
+            )
+        )
+
+        // Stage 10: Local binary + PackageManager APK verification
+        emit(
+            BackendEvent.StageUpdate(
+                stage = BuildStageId.VERIFYING_APK,
+                status = StepStatus.RUNNING,
+                detail = "Inspecting ZIP entries, classes.dex, resources.arsc, libPlay.so ELF headers, alignment & signatures...",
+                overallProgress = 0.96f,
+                statusNote = "Verifying downloaded APK binary..."
+            )
+        )
+
+        val verifiedAbis = mutableListOf<EmulatorAbi>()
+        var totalSize = 0L
+        var certFingerprintSha256: String? = null
+        var allAligned = true
+
+        for ((abi, apkFile) in downloadedApks) {
+            val inspection = ApkArchiveVerifier.verify(apkFile, setOf(abi))
+            if (!inspection.isValidSignedApk) {
+                emit(
+                    BackendEvent.Failed(
+                        failedStage = BuildStageId.VERIFYING_APK,
+                        errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
+                        reason = inspection.failureReason ?: "Binary APK verification failed for \${apkFile.name}.",
+                        remediation = "Inspect the downloaded artifact or re-run the workflow at $runUrl."
+                    )
+                )
+                return@flow
+            }
+
+            val pmSha256 = verifyWithAndroidPackageManager(apkFile)
+            if (pmSha256 == null) {
+                emit(
+                    BackendEvent.Failed(
+                        failedStage = BuildStageId.VERIFYING_APK,
+                        errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
+                        reason = "Android PackageManager could not parse or extract signing certificate from \${apkFile.name}.",
+                        remediation = "Verify apksigner v1/v2/v3 output in workflow run $runUrl."
+                    )
+                )
+                return@flow
+            }
+            if (certFingerprintSha256 == null) {
+                certFingerprintSha256 = pmSha256
+            }
+            allAligned = allAligned && inspection.isZipAligned4Bytes
+            totalSize += inspection.fileSizeBytes
+            verifiedAbis += inspection.verifiedAbis
+        }
+
+        val primaryApk = downloadedApks.first().second
+        val extraApks = downloadedApks.drop(1).map { it.second.absolutePath }
+
+        emit(
+            BackendEvent.StageUpdate(
+                stage = BuildStageId.VERIFYING_APK,
+                status = StepStatus.PASSED,
+                detail = "Verified \${downloadedApks.size} APK(s), \${verifiedAbis.joinToString { it.abiName }}, SHA-256 \${certFingerprintSha256?.take(16)}...",
+                overallProgress = 0.99f
+            )
+        )
+
+        emit(
+            BackendEvent.Completed(
+                VerifiedApkReport(
+                    outputApkPath = primaryApk.absolutePath,
+                    additionalApkPaths = extraApks,
+                    apkSizeBytes = if (downloadedApks.size == 1) primaryApk.length() else totalSize,
+                    verifiedAbis = verifiedAbis,
+                    packageName = request.packageName.trim(),
+                    isRemoteBuild = true,
+                    remoteRunUrl = runUrl,
+                    signatureVerified = true,
+                    alignmentVerified = allAligned,
+                    signingMode = request.signingMode,
+                    certificateSha256 = certFingerprintSha256,
+                    engineIntegrationSummary = "Compiled genuine Play! engine (libPlay.so) + Kotlin/Compose runtime via GitHub Actions Gradle/NDK runner.",
+                    standaloneIsoLimitation = "The generated APK embeds the compiled Play! engine and game metadata; the full multi-GB PS2 ISO remains on device storage and is opened via SAF on launch rather than bundled inside the APK."
+                )
+            )
+        )
+    }.flowOn(Dispatchers.IO)
+
+    private fun progressForStage(stage: BuildStageId): Float = when (stage) {
+        BuildStageId.PREPARING_ISO -> 0.10f
+        BuildStageId.PREPARING_BUILD_INPUTS -> 0.18f
+        BuildStageId.COMPILING_RESOURCES -> 0.30f
+        BuildStageId.COMPILING_DEX -> 0.44f
+        BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> 0.58f
+        BuildStageId.ASSEMBLING_APK -> 0.70f
+        BuildStageId.ALIGNING_APK -> 0.78f
+        BuildStageId.SIGNING_APK -> 0.84f
+        BuildStageId.DOWNLOADING_APK -> 0.91f
+        BuildStageId.VERIFYING_APK -> 0.97f
+    }
+
+    private fun mapStepToStage(stepName: String): BuildStageId {
+        val lower = stepName.lowercase()
+        return when {
+            "sign" in lower || "badging" in lower || "elf/jni" in lower -> BuildStageId.SIGNING_APK
+            "align" in lower -> BuildStageId.ALIGNING_APK
+            "assemble" in lower || "release apk" in lower -> BuildStageId.ASSEMBLING_APK
+            "submodule" in lower || "play!" in lower || "ndk" in lower -> BuildStageId.INTEGRATING_NATIVE_LIBRARIES
+            "kotlin" in lower || "unit test" in lower || "gradle" in lower -> BuildStageId.COMPILING_DEX
+            else -> BuildStageId.COMPILING_RESOURCES
+        }
+    }
+
+    private fun mapFailure(
+        jobName: String?,
+        stepName: String?,
+        fallbackStage: BuildStageId,
+        runUrl: String?
+    ): Triple<BuildStageId, BuildErrorCode, String> {
+        val step = (stepName ?: "").lowercase()
+        val job = (jobName ?: "").lowercase()
+        val urlHint = runUrl ?: "GitHub Actions logs"
+
+        return when {
+            "license" in step || "sdk" in step -> Triple(
+                BuildStageId.COMPILING_RESOURCES,
+                BuildErrorCode.MISSING_ANDROID_SDK,
+                "Android SDK installation or license step failed in '$job'. Check $urlHint."
+            )
+            "aapt2" in step -> Triple(
+                BuildStageId.COMPILING_RESOURCES,
+                BuildErrorCode.MISSING_AAPT2,
+                "AAPT2 resource compilation check failed. Check $urlHint."
+            )
+            "d8" in step || "kotlin" in step || "unit test" in step -> Triple(
+                BuildStageId.COMPILING_DEX,
+                BuildErrorCode.MISSING_D8,
+                "Kotlin/DEX compilation or unit test step failed at '$stepName'. Check $urlHint."
+            )
+            "submodule" in step || "play!" in step || "elf" in step || "jni" in step -> Triple(
+                BuildStageId.INTEGRATING_NATIVE_LIBRARIES,
+                BuildErrorCode.MISSING_NATIVE_LIBRARIES,
+                "Play! native C++/JNI build or ELF verification failed at '$stepName'. Check $urlHint."
+            )
+            "zipalign" in step -> Triple(
+                BuildStageId.ALIGNING_APK,
+                BuildErrorCode.MISSING_ZIPALIGN,
+                "APK zipalign failed. Check $urlHint."
+            )
+            "sign" in step || "apksigner" in step -> Triple(
+                BuildStageId.SIGNING_APK,
+                BuildErrorCode.SIGNING_FAILURE,
+                "apksigner or keystore step failed. Check $urlHint."
+            )
+            else -> Triple(
+                fallbackStage,
+                BuildErrorCode.GRADLE_EXECUTION_FAILURE,
+                "Gradle execution failed during '$job' (\${stepName ?: "build step"}). Inspect full logs at $urlHint."
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyWithAndroidPackageManager(apkFile: File): String? {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val pkgInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return null
+            val sigBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = pkgInfo.signingInfo
+                val signers = if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+                signers?.firstOrNull()?.toByteArray()
+            } else {
+                pkgInfo.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (sigBytes == null || sigBytes.isEmpty()) return null
+            val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
+            digest.joinToString(":") { "%02X".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private data class HttpResponse(val statusCode: Int, val body: String)
+
+    private fun httpGetJson(urlString: String, token: String): HttpResponse {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("User-Agent", "PS2-APK-Builder-Android")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            HttpResponse(code, body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpPostJson(urlString: String, token: String, payload: String): HttpResponse {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("User-Agent", "PS2-APK-Builder-Android")
+        }
+        return try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            HttpResponse(code, body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * GitHub's artifact download endpoint responds with a 302 redirect to a presigned storage URL.
+     * Strip \`Authorization\` on cross-origin redirects so cloud storage rejects aren't triggered and credentials don't leak.
+     */
+    private fun downloadArtifactZipSecure(initialUrl: String, token: String, destFile: File) {
+        var currentUrl = URL(initialUrl)
+        var hops = 0
+        while (hops < 5) {
+            val isGitHubApi = currentUrl.host.equals("api.github.com", ignoreCase = true)
+            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = DOWNLOAD_TIMEOUT_MS
+                if (isGitHubApi) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                }
+                setRequestProperty("User-Agent", "PS2-APK-Builder-Android")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")
+                        ?: throw IllegalStateException("Redirect missing Location header.")
+                    currentUrl = URL(currentUrl, location)
+                    hops++
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code downloading artifact ZIP.")
+                }
+                BufferedInputStream(conn.inputStream).use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                }
+                return
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException("Too many HTTP redirects downloading artifact ZIP.")
+    }
+
+    /**
+     * Extracts the first \`.apk\` entry from a downloaded artifact archive while enforcing
+     * canonical Zip-Slip path containment.
+     */
+    private fun extractFirstApkSafely(zipFile: File, destDir: File, targetFileName: String): File? {
+        val canonicalDir = destDir.canonicalFile
+        val canonicalDirPrefix = canonicalDir.path + File.separator
+        val outFile = File(canonicalDir, targetFileName).canonicalFile
+        if (!outFile.path.startsWith(canonicalDirPrefix)) {
+            throw SecurityException("Invalid target path for APK extraction.")
+        }
+
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
+                    // Validate entry name wouldn't escape destDir if unpacked directly
+                    val entryDest = File(canonicalDir, entry.name).canonicalFile
+                    if (!entryDest.path.startsWith(canonicalDirPrefix)) {
+                        throw SecurityException("Blocked Zip-Slip entry: \${entry.name}")
+                    }
+                    FileOutputStream(outFile).use { fos ->
+                        zis.copyTo(fos, bufferSize = 32 * 1024)
+                    }
+                    zis.closeEntry()
+                    return outFile
+                }
+                zis.closeEntry()
+            }
+        }
+        return null
+    }
+
+    private fun sanitizeInput(raw: String, maxLen: Int): String =
+        raw.replace(Regex("[\\\\r\\\\n\\\\u0000-\\\\u001F]"), " ").trim().take(maxLen)
+}`,
+    },
+    {
+      path: 'app/src/main/java/com/ps2apkbuilder/app/ui/screens/SettingsScreen.kt',
+      module: ':app',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.app.ui.screens
+
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import com.ps2apkbuilder.app.BuildConfig
+import com.ps2apkbuilder.app.i18n.LocalAppStrings
+import com.ps2apkbuilder.app.settings.AppLanguage
+import com.ps2apkbuilder.app.settings.AppThemeMode
+import com.ps2apkbuilder.app.settings.UserSettings
+import com.ps2apkbuilder.app.ui.model.BuilderUiState
+import com.ps2apkbuilder.emulator.api.EngineStatus
+import com.ps2apkbuilder.packager.ApkSigningMode
+
+@Composable
+fun SettingsScreen(
+    userSettings: UserSettings,
+    uiState: BuilderUiState,
+    engineStatus: EngineStatus?,
+    compiledTargetAbi: String,
+    onLanguageSelected: (AppLanguage) -> Unit,
+    onThemeModeSelected: (AppThemeMode) -> Unit,
+    onSaveRemoteBackend: (owner: String, repo: String, branch: String, token: String?) -> Unit,
+    onClearGithubToken: () -> Unit,
+    onSigningModeSelected: (ApkSigningMode) -> Unit,
+    onTestConnection: (owner: String, repo: String, branch: String, token: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+
+    var ownerInput by remember(userSettings.remoteOwner) { mutableStateOf(userSettings.remoteOwner) }
+    var repoInput by remember(userSettings.remoteRepo) { mutableStateOf(userSettings.remoteRepo) }
+    var branchInput by remember(userSettings.remoteBranch) { mutableStateOf(userSettings.remoteBranch) }
+    var tokenInput by remember(userSettings.githubToken) { mutableStateOf(userSettings.githubToken) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = strings.settingsHeadline,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = strings.settingsSubtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // 1. Remote Gradle Build Backend (GitHub Actions)
+        SettingsSectionCard(
+            icon = Icons.Outlined.Build,
+            title = strings.backendSectionTitle,
+            subtitle = strings.backendSectionDesc
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = ownerInput,
+                        onValueChange = { ownerInput = it },
+                        label = { Text(strings.remoteOwnerLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text(strings.remoteRepoLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = branchInput,
+                        onValueChange = { branchInput = it },
+                        label = { Text(strings.remoteBranchLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text(strings.githubTokenLabel) },
+                        placeholder = { Text(strings.githubTokenPlaceholder) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Text(
+                    text = strings.signingModeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                SettingsOptionRow(
+                    title = strings.signingModeReleaseTitle,
+                    subtitle = strings.signingModeReleaseDesc,
+                    selected = userSettings.signingMode == ApkSigningMode.EPHEMERAL_RELEASE,
+                    onClick = { onSigningModeSelected(ApkSigningMode.EPHEMERAL_RELEASE) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                SettingsOptionRow(
+                    title = strings.signingModeDebugTitle,
+                    subtitle = strings.signingModeDebugDesc,
+                    selected = userSettings.signingMode == ApkSigningMode.DEBUG,
+                    onClick = { onSigningModeSelected(ApkSigningMode.DEBUG) }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onSaveRemoteBackend(ownerInput, repoInput, branchInput, tokenInput)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(strings.saveBackendBtn)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onTestConnection(ownerInput, repoInput, branchInput, tokenInput)
+                        },
+                        enabled = !uiState.isTestingBackend && tokenInput.isNotBlank()
+                    ) {
+                        Text(
+                            if (uiState.isTestingBackend) strings.testingConnectionBtn
+                            else strings.testConnectionBtn
+                        )
+                    }
+                }
+
+                if (userSettings.githubToken.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            tokenInput = ""
+                            onClearGithubToken()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.clearTokenBtn)
+                    }
+                }
+
+                if (!uiState.backendConnectionMessage.isNullOrBlank()) {
+                    Text(
+                        text = uiState.backendConnectionMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (uiState.backendConnectionIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            Color(0xFF22C55E)
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2. Language Selection
+        SettingsSectionCard(
+            icon = Icons.Outlined.Language,
+            title = strings.languageSectionTitle,
+            subtitle = strings.languageSectionDesc
+        ) {
+            SettingsOptionRow(
+                title = strings.languageEnglish,
+                subtitle = strings.languageEnglishDesc,
+                selected = userSettings.language == AppLanguage.ENGLISH,
+                onClick = { onLanguageSelected(AppLanguage.ENGLISH) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsOptionRow(
+                title = strings.languageArabic,
+                subtitle = strings.languageArabicDesc,
+                selected = userSettings.language == AppLanguage.ARABIC,
+                onClick = { onLanguageSelected(AppLanguage.ARABIC) }
+            )
+        }
+
+        // 3. Appearance Selection
+        SettingsSectionCard(
+            icon = Icons.Outlined.Palette,
+            title = strings.appearanceSectionTitle,
+            subtitle = strings.appearanceSectionDesc
+        ) {
+            SettingsOptionRow(
+                icon = Icons.Outlined.DarkMode,
+                title = strings.themeDarkTitle,
+                subtitle = strings.themeDarkDesc,
+                selected = userSettings.themeMode == AppThemeMode.DARK,
+                onClick = { onThemeModeSelected(AppThemeMode.DARK) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsOptionRow(
+                icon = Icons.Outlined.LightMode,
+                title = strings.themeLightTitle,
+                subtitle = strings.themeLightDesc,
+                selected = userSettings.themeMode == AppThemeMode.LIGHT,
+                onClick = { onThemeModeSelected(AppThemeMode.LIGHT) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsOptionRow(
+                icon = Icons.Outlined.BrightnessAuto,
+                title = strings.themeSystemTitle,
+                subtitle = strings.themeSystemDesc,
+                selected = userSettings.themeMode == AppThemeMode.SYSTEM,
+                onClick = { onThemeModeSelected(AppThemeMode.SYSTEM) }
+            )
+        }
+
+        // 4. About
+        SettingsSectionCard(
+            icon = Icons.Outlined.Info,
+            title = strings.aboutSectionTitle,
+            subtitle = strings.aboutAppSummary
+        ) {
+            SettingsInfoRow(
+                label = strings.versionLabel,
+                value = "\${BuildConfig.VERSION_NAME} (\${BuildConfig.VERSION_CODE})",
+                monospace = true
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsInfoRow(
+                label = strings.appIdLabel,
+                value = BuildConfig.APPLICATION_ID,
+                monospace = true
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsInfoRow(
+                label = strings.engineCoreLabel,
+                value = strings.engineCoreValue,
+                monospace = false
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsInfoRow(
+                label = strings.licenseLabel,
+                value = strings.licenseValue,
+                monospace = false
+            )
+        }
+
+        // 5. System Information
+        SettingsSectionCard(
+            icon = Icons.Outlined.Memory,
+            title = strings.systemInfoSectionTitle,
+            subtitle = null
+        ) {
+            SettingsInfoRow(
+                label = strings.androidVersionLabel,
+                value = "Android \${Build.VERSION.RELEASE} (API \${Build.VERSION.SDK_INT})",
+                monospace = true
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsInfoRow(
+                label = strings.deviceModelLabel,
+                value = "\${Build.MANUFACTURER} \${Build.MODEL}",
+                monospace = false
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsInfoRow(
+                label = strings.deviceAbisLabel,
+                value = Build.SUPPORTED_ABIS.joinToString(", "),
+                monospace = true
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            SettingsInfoRow(
+                label = strings.buildAbiLabel,
+                value = compiledTargetAbi,
+                monospace = true
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            val libStateText = when (engineStatus) {
+                is EngineStatus.Ready -> strings.nativeLibReadyValue
+                is EngineStatus.MissingNativeCore -> strings.nativeLibMissingValue
+                is EngineStatus.Error -> engineStatus.message
+                null -> strings.nativeLibCheckingValue
+            }
+            val libStateColor = when (engineStatus) {
+                is EngineStatus.Ready -> Color(0xFF22C55E)
+                is EngineStatus.MissingNativeCore, is EngineStatus.Error -> MaterialTheme.colorScheme.error
+                null -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            SettingsInfoRow(
+                label = strings.nativeLibStateLabel,
+                value = libStateText,
+                valueColor = libStateColor,
+                monospace = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: ImageVector? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        } else {
+            RadioButton(
+                selected = false,
+                onClick = onClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsInfoRow(
+    label: String,
+    value: String,
+    monospace: Boolean,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (monospace) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = valueColor
+                )
+            }
+        } else {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = valueColor
+            )
+        }
+    }
+}`,
+    },
+    {
+      path: 'app/src/main/java/com/ps2apkbuilder/app/i18n/AppStrings.kt',
+      module: ':app',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.app.i18n
+
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.ps2apkbuilder.app.settings.AppLanguage
+import com.ps2apkbuilder.packager.BuildStageId
+
+data class AppStrings(
+    val appTitle: String,
+    val tabConfigure: String,
+    val tabBuild: String,
+    val tabEngine: String,
+    val tabSettings: String,
+    val openSettingsDesc: String,
+    // Config Screen
+    val configHeadline: String,
+    val isoSourceTitle: String,
+    val isoSourceSubtitle: String,
+    val pathPrefix: String,
+    val bytesUnit: String,
+    val inspectingIsoBtn: String,
+    val selectIsoBtn: String,
+    val changeIsoBtn: String,
+    val appIdentityTitle: String,
+    val customIconDesc: String,
+    val launcherIconTitle: String,
+    val chooseIconBtn: String,
+    val replaceIconBtn: String,
+    val clearBtn: String,
+    val gameNameLabel: String,
+    val gameNamePlaceholder: String,
+    val packageNameLabel: String,
+    val packageNamePlaceholder: String,
+    val packageRequiredError: String,
+    val packageSyntaxError: String,
+    val targetAbisTitle: String,
+    val abiBitnessTemplate: String, // e.g. "%d-bit native C/C++ target"
+    val continueToBuildBtn: String,
+    val invalidExtensionError: String,
+    val isoPermissionDeniedError: String,
+    val isoNotFoundError: String,
+    val isoIoErrorPrefix: String,
+    val isoInspectFailedError: String,
+    // Build Screen
+    val buildHeadline: String,
+    val backendConnectedBadge: String,
+    val backendMissingTokenBadge: String,
+    val noGameTitle: String,
+    val abisPrefix: String,
+    val signingModePrefix: String,
+    val stagePassed: String,
+    val stageFailed: String,
+    val stageTitle: (BuildStageId, String) -> String,
+    val stageDescription: (BuildStageId, String) -> String,
+    val buildHaltedPrefix: String,
+    val errorCodePrefix: String,
+    val nextStepPrefix: String,
+    val apkVerifiedTitle: String,
+    val outputApkPathLabel: String,
+    val apkSizeLabel: String,
+    val verifiedAbisLabel: String,
+    val certSha256Label: String,
+    val remoteRunUrlLabel: String,
+    val standaloneLimitationTitle: String,
+    val runBuildBtn: String,
+    val buildingBtn: String,
+    val resetBtn: String,
+    val openBackendSettingsBtn: String,
+    val launchIsoReadyBtn: String,
+    val launchIsoMissingLibBtn: String,
+    // Engine Screen
+    val engineHeadline: String,
+    val nativeCoreStatusTitle: String,
+    val inspectingBridgeText: String,
+    val licenseHleTemplate: String, // "%s · HLE BIOS built-in"
+    val licenseRepoPrefix: String,
+    val abiVerifiedLabel: String,
+    val abiUnverifiedLabel: String,
+    val abiUnsupportedLabel: String,
+    val rescanLibBtn: String,
+    val moduleDescriptions: Map<String, String>,
+    // Runtime Activity
+    val defaultGameTitle: String,
+    val missingIsoUriError: String,
+    val bootIsoFailedError: String,
+    val backBtn: String,
+    // Settings Screen
+    val settingsHeadline: String,
+    val settingsSubtitle: String,
+    val backendSectionTitle: String,
+    val backendSectionDesc: String,
+    val remoteOwnerLabel: String,
+    val remoteRepoLabel: String,
+    val remoteBranchLabel: String,
+    val signingModeLabel: String,
+    val signingModeReleaseTitle: String,
+    val signingModeReleaseDesc: String,
+    val signingModeDebugTitle: String,
+    val signingModeDebugDesc: String,
+    val githubTokenLabel: String,
+    val githubTokenPlaceholder: String,
+    val saveBackendBtn: String,
+    val clearTokenBtn: String,
+    val testConnectionBtn: String,
+    val testingConnectionBtn: String,
+    val languageSectionTitle: String,
+    val languageSectionDesc: String,
+    val languageEnglish: String,
+    val languageEnglishDesc: String,
+    val languageArabic: String,
+    val languageArabicDesc: String,
+    val appearanceSectionTitle: String,
+    val appearanceSectionDesc: String,
+    val themeDarkTitle: String,
+    val themeDarkDesc: String,
+    val themeLightTitle: String,
+    val themeLightDesc: String,
+    val themeSystemTitle: String,
+    val themeSystemDesc: String,
+    val aboutSectionTitle: String,
+    val aboutAppSummary: String,
+    val versionLabel: String,
+    val appIdLabel: String,
+    val engineCoreLabel: String,
+    val engineCoreValue: String,
+    val licenseLabel: String,
+    val licenseValue: String,
+    val systemInfoSectionTitle: String,
+    val androidVersionLabel: String,
+    val deviceModelLabel: String,
+    val deviceAbisLabel: String,
+    val buildAbiLabel: String,
+    val nativeLibStateLabel: String,
+    val nativeLibReadyValue: String,
+    val nativeLibMissingValue: String,
+    val nativeLibCheckingValue: String
+)
+
+private val EnglishStrings = AppStrings(
+    appTitle = "PS2 APK Builder",
+    tabConfigure = "Configure",
+    tabBuild = "Build",
+    tabEngine = "Engine",
+    tabSettings = "Settings",
+    openSettingsDesc = "Open Settings",
+    configHeadline = "Disc Image & Package Setup",
+    isoSourceTitle = "PlayStation 2 ISO Source",
+    isoSourceSubtitle = "Select a legally owned PlayStation 2 disc image (.iso) from device storage.",
+    pathPrefix = "Path",
+    bytesUnit = "bytes",
+    inspectingIsoBtn = "Inspecting ISO Header...",
+    selectIsoBtn = "Select ISO File",
+    changeIsoBtn = "Change ISO File",
+    appIdentityTitle = "Application Identity",
+    customIconDesc = "Custom app icon",
+    launcherIconTitle = "Launcher App Icon",
+    chooseIconBtn = "Choose Icon",
+    replaceIconBtn = "Replace",
+    clearBtn = "Clear",
+    gameNameLabel = "Game Name",
+    gameNamePlaceholder = "Shadow of the Colossus",
+    packageNameLabel = "Android Package Name (applicationId)",
+    packageNamePlaceholder = "com.ps2game.shadowcolossus",
+    packageRequiredError = "Package name is required",
+    packageSyntaxError = "Use reverse-domain syntax (e.g. com.ps2game.title)",
+    targetAbisTitle = "Target Android NDK ABIs",
+    abiBitnessTemplate = "%d-bit native C/C++ target",
+    continueToBuildBtn = "Continue to APK Build Screen",
+    invalidExtensionError = "Selected file '%s' does not have an .iso extension.",
+    isoPermissionDeniedError = "Permission denied reading the selected ISO file. Please re-select the file via the system picker.",
+    isoNotFoundError = "The selected ISO file could not be found or was moved.",
+    isoIoErrorPrefix = "I/O error reading ISO header",
+    isoInspectFailedError = "Failed to inspect selected ISO file.",
+    buildHeadline = "APK Build Pipeline",
+    backendConnectedBadge = "Remote Gradle Backend · GitHub Actions",
+    backendMissingTokenBadge = "Backend Token Needed · Configure in Settings",
+    noGameTitle = "No Game Title Configured",
+    abisPrefix = "ABIs",
+    signingModePrefix = "Signing",
+    stagePassed = "Passed",
+    stageFailed = "Failed",
+    stageTitle = { id, fallback ->
+        when (id) {
+            BuildStageId.PREPARING_ISO -> "01. Preparing ISO"
+            BuildStageId.PREPARING_BUILD_INPUTS -> "02. Preparing build inputs"
+            BuildStageId.COMPILING_RESOURCES -> "03. Compiling resources"
+            BuildStageId.COMPILING_DEX -> "04. Compiling DEX"
+            BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> "05. Integrating native libraries"
+            BuildStageId.ASSEMBLING_APK -> "06. Assembling APK"
+            BuildStageId.ALIGNING_APK -> "07. Aligning APK"
+            BuildStageId.SIGNING_APK -> "08. Signing APK"
+            BuildStageId.DOWNLOADING_APK -> "09. Downloading APK"
+            BuildStageId.VERIFYING_APK -> "10. Verifying APK"
+        }.ifEmpty { fallback }
+    },
+    stageDescription = { _, fallback -> fallback },
+    buildHaltedPrefix = "Build Halted at",
+    errorCodePrefix = "Error Code",
+    nextStepPrefix = "Next step",
+    apkVerifiedTitle = "Verified Signed APK Ready",
+    outputApkPathLabel = "APK File Path",
+    apkSizeLabel = "Verified Size",
+    verifiedAbisLabel = "Verified ELF ABIs",
+    certSha256Label = "Certificate SHA-256",
+    remoteRunUrlLabel = "GitHub Actions Run",
+    standaloneLimitationTitle = "Storage Scope Note",
+    runBuildBtn = "Build & Sign APK",
+    buildingBtn = "Building APK...",
+    resetBtn = "Reset",
+    openBackendSettingsBtn = "Configure Remote Backend",
+    launchIsoReadyBtn = "Launch Selected ISO in Play! Runtime",
+    launchIsoMissingLibBtn = "Launch ISO Requires Compiled libPlay.so",
+    engineHeadline = "Play! Engine & NDK Bridge",
+    nativeCoreStatusTitle = "Play! Native Core Status (libPlay.so)",
+    inspectingBridgeText = "Inspecting native JNI bridge...",
+    licenseHleTemplate = "%s · HLE BIOS built-in",
+    licenseRepoPrefix = "License",
+    abiVerifiedLabel = "VERIFIED",
+    abiUnverifiedLabel = "UNVERIFIED (NDK build required)",
+    abiUnsupportedLabel = "UNSUPPORTED",
+    rescanLibBtn = "Re-scan libPlay.so",
+    moduleDescriptions = mapOf(
+        ":app" to "Jetpack Compose UI, SAF ISO/Icon pickers, RemoteGitHubActionsBackend, Settings/DataStore, PlayGameActivity, and PlayTouchControllerOverlay.",
+        ":emulator-api" to "Pure Kotlin Ps2EmulatorEngine contract, ABI verification reports, and ISO-9660/SYSTEM.CNF inspector.",
+        ":emulator-ndk-bridge" to "Official Play! JNI classes, GameConfig.xml asset, and official root CMakeLists.txt building libPlay.so.",
+        ":apk-packager" to "10-stage APK build coordinator, ApkArchiveVerifier (ZIP/DEX/ARSC/ELF/signature/zipalign), and manifest validator."
+    ),
+    defaultGameTitle = "PlayStation 2 Title",
+    missingIsoUriError = "No ISO URI was passed to PlayGameActivity.",
+    bootIsoFailedError = "Failed to boot ISO with Play! engine.",
+    backBtn = "Back",
+    settingsHeadline = "Settings",
+    settingsSubtitle = "Configure remote Gradle APK build backend, language, appearance, and Play! environment diagnostics.",
+    backendSectionTitle = "Remote Gradle Build Backend (GitHub Actions)",
+    backendSectionDesc = "Dispatches the real Gradle + Android SDK 35 + NDK 25.2 + AAPT2/D8/zipalign/apksigner pipeline and downloads the verified APK.",
+    remoteOwnerLabel = "Repository Owner",
+    remoteRepoLabel = "Repository Name",
+    remoteBranchLabel = "Git Branch",
+    signingModeLabel = "APK Signing Profile",
+    signingModeReleaseTitle = "Release Ephemeral Key (v1/v2/v3)",
+    signingModeReleaseDesc = "Generates a temporary per-run PKCS#12 RSA-2048 signing key and removes it immediately after apksigner.",
+    signingModeDebugTitle = "CI Debug Key",
+    signingModeDebugDesc = "Signs with CI androiddebugkey alias for rapid sideload testing.",
+    githubTokenLabel = "GitHub Token (Actions Read/Write)",
+    githubTokenPlaceholder = "github_pat_... or ghp_...",
+    saveBackendBtn = "Save Backend Settings",
+    clearTokenBtn = "Clear Token",
+    testConnectionBtn = "Test Connection",
+    testingConnectionBtn = "Testing...",
+    languageSectionTitle = "Language & Layout Direction",
+    languageSectionDesc = "Saved automatically across restarts. Arabic enables full right-to-left (RTL) layout.",
+    languageEnglish = "English",
+    languageEnglishDesc = "Left-to-right (LTR) interface",
+    languageArabic = "العربية (Arabic)",
+    languageArabicDesc = "Right-to-left (RTL) interface",
+    appearanceSectionTitle = "Appearance",
+    appearanceSectionDesc = "Dark Mode is enabled by default and can be switched anytime.",
+    themeDarkTitle = "Dark Mode",
+    themeDarkDesc = "High-contrast obsidian workspace (#0B0F17)",
+    themeLightTitle = "Light Mode",
+    themeLightDesc = "Clean daylight surface palette (#F8FAFC)",
+    themeSystemTitle = "System Default",
+    themeSystemDesc = "Follow Android system dark/light theme setting",
+    aboutSectionTitle = "About PS2 APK Builder",
+    aboutAppSummary = "Builds & verifies Android PS2 APKs around the official open-source Play! emulator engine with built-in HLE BIOS.",
+    versionLabel = "App Version",
+    appIdLabel = "Application ID",
+    engineCoreLabel = "Emulator Core",
+    engineCoreValue = "Play! (jpd002/Play-) · Built-in HLE BIOS",
+    licenseLabel = "License",
+    licenseValue = "2-Clause BSD License",
+    systemInfoSectionTitle = "System Information",
+    androidVersionLabel = "Android OS",
+    deviceModelLabel = "Device Model",
+    deviceAbisLabel = "Device Supported ABIs",
+    buildAbiLabel = "APK Target ABI",
+    nativeLibStateLabel = "Play! Core (libPlay.so)",
+    nativeLibReadyValue = "Loaded & ELF-verified",
+    nativeLibMissingValue = "Not compiled / missing for active ABI",
+    nativeLibCheckingValue = "Checking..."
+)
+
+private val ArabicStrings = AppStrings(
+    appTitle = "PS2 APK Builder",
+    tabConfigure = "الإعداد",
+    tabBuild = "البناء",
+    tabEngine = "المحرك",
+    tabSettings = "الإعدادات",
+    openSettingsDesc = "فتح الإعدادات",
+    configHeadline = "إعداد ملف ISO والحزمة",
+    isoSourceTitle = "مصدر ملف PlayStation 2 ISO",
+    isoSourceSubtitle = "اختر ملف قرص PlayStation 2 (.iso) قانوني من مساحة تخزين الجهاز.",
+    pathPrefix = "المسار",
+    bytesUnit = "بايت",
+    inspectingIsoBtn = "جارٍ فحص ترويسة ISO...",
+    selectIsoBtn = "اختيار ملف ISO",
+    changeIsoBtn = "تغيير ملف ISO",
+    appIdentityTitle = "هوية التطبيق",
+    customIconDesc = "أيقونة التطبيق المخصصة",
+    launcherIconTitle = "أيقونة مشغّل التطبيق",
+    chooseIconBtn = "اختيار أيقونة",
+    replaceIconBtn = "تغيير",
+    clearBtn = "مسح",
+    gameNameLabel = "اسم اللعبة",
+    gameNamePlaceholder = "Shadow of the Colossus",
+    packageNameLabel = "اسم حزمة أندرويد (applicationId)",
+    packageNamePlaceholder = "com.ps2game.shadowcolossus",
+    packageRequiredError = "اسم الحزمة مطلوب",
+    packageSyntaxError = "استخدم صيغة النطاق العكسي (مثال: com.ps2game.title)",
+    targetAbisTitle = "معماريات Android NDK المستهدفة",
+    abiBitnessTemplate = "هدف أصلي %d-bit بلغة C/C++",
+    continueToBuildBtn = "المتابعة إلى شاشة بناء APK",
+    invalidExtensionError = "الملف المختار '%s' لا ينتهي بالامتداد .iso.",
+    isoPermissionDeniedError = "تم رفض إذن قراءة ملف ISO المحدد. يرجى إعادة اختياره عبر منتقي النظام.",
+    isoNotFoundError = "تعذّر العثور على ملف ISO المحدد أو تم نقله.",
+    isoIoErrorPrefix = "خطأ إدخال/إخراج أثناء قراءة ترويسة ISO",
+    isoInspectFailedError = "فشل فحص ملف ISO المحدد.",
+    buildHeadline = "مسار بناء APK",
+    backendConnectedBadge = "خادم بناء Gradle البعيد · GitHub Actions",
+    backendMissingTokenBadge = "يتطلب رمز GitHub من الإعدادات",
+    noGameTitle = "لم يتم تحديد اسم لعبة",
+    abisPrefix = "المعماريات",
+    signingModePrefix = "التوقيع",
+    stagePassed = "نجحت",
+    stageFailed = "فشلت",
+    stageTitle = { id, fallback ->
+        when (id) {
+            BuildStageId.PREPARING_ISO -> "01. تجهيز وفحص ملف ISO"
+            BuildStageId.PREPARING_BUILD_INPUTS -> "02. تجهيز مدخلات البناء"
+            BuildStageId.COMPILING_RESOURCES -> "03. ترجمة الموارد (AAPT2)"
+            BuildStageId.COMPILING_DEX -> "04. ترجمة شيفرة DEX / Kotlin"
+            BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> "05. دمج مكتبات Play! الأصلية (.so)"
+            BuildStageId.ASSEMBLING_APK -> "06. تجميع حزمة APK عبر Gradle"
+            BuildStageId.ALIGNING_APK -> "07. محاذاة APK (zipalign)"
+            BuildStageId.SIGNING_APK -> "08. توقيع APK (apksigner)"
+            BuildStageId.DOWNLOADING_APK -> "09. تنزيل APK الموقّع"
+            BuildStageId.VERIFYING_APK -> "10. التحقق النهائي من APK"
+        }.ifEmpty { fallback }
+    },
+    stageDescription = { id, fallback ->
+        when (id) {
+            BuildStageId.PREPARING_ISO -> "التحقق من القطاع 16 (CD001) ومدخل BOOT2 في SYSTEM.CNF وصلاحية القراءة."
+            BuildStageId.PREPARING_BUILD_INPUTS -> "فحص اسم اللعبة ومعرّف الحزمة applicationId والمعماريات وخيارات التوقيع."
+            BuildStageId.COMPILING_RESOURCES -> "فحص أدوات Android SDK / AAPT2 وترجمة ملفات XML والموارد."
+            BuildStageId.COMPILING_DEX -> "ترجمة Kotlin/Java وجسر Play! JNI إلى شيفرة DEX عبر D8."
+            BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> "بناء ودمج مكتبة libPlay.so للمعماريات المحددة ARM64/ARM32."
+            BuildStageId.ASSEMBLING_APK -> "تنفيذ مهام Gradle لإنتاج حزمة APK النهائية."
+            BuildStageId.ALIGNING_APK -> "تشغيل أداة zipalign (-p -f 4) والتحقق من محاذاة 4 بايت."
+            BuildStageId.SIGNING_APK -> "توقيع الحزمة بأداة apksigner (v1/v2/v3) دون كشف بيانات المفاتيح."
+            BuildStageId.DOWNLOADING_APK -> "تنزيل ملف APK الموقّع من GitHub Actions إلى مساحة تخزين الجهاز."
+            BuildStageId.VERIFYING_APK -> "فحص الحجم الفعلي وملفات DEX و ARSC و ELF في libPlay.so والتوقيع."
+        }.ifEmpty { fallback }
+    },
+    buildHaltedPrefix = "توقف البناء عند",
+    errorCodePrefix = "رمز الخطأ",
+    nextStepPrefix = "الخطوة التالية",
+    apkVerifiedTitle = "تم بناء وتوقيع APK والتحقق منه بنجاح",
+    outputApkPathLabel = "مسار ملف APK",
+    apkSizeLabel = "الحجم الفعلي",
+    verifiedAbisLabel = "المعماريات المتحققة",
+    certSha256Label = "بصمة الشهادة SHA-256",
+    remoteRunUrlLabel = "رابط التشغيل على GitHub Actions",
+    standaloneLimitationTitle = "ملاحظة حول ملف ISO",
+    runBuildBtn = "بناء وتوقيع APK",
+    buildingBtn = "جارٍ بناء APK...",
+    resetBtn = "إعادة ضبط",
+    openBackendSettingsBtn = "إعداد خادم البناء البعيد",
+    launchIsoReadyBtn = "تشغيل ملف ISO عبر نواة Play!",
+    launchIsoMissingLibBtn = "يتطلب التشغيل توفر مكتبة libPlay.so مترجمة",
+    engineHeadline = "محرك Play! وجسر NDK",
+    nativeCoreStatusTitle = "حالة نواة Play! الأصلية (libPlay.so)",
+    inspectingBridgeText = "جارٍ فحص جسر JNI الأصلي...",
+    licenseHleTemplate = "%s · نظام HLE BIOS مدمج",
+    licenseRepoPrefix = "الترخيص",
+    abiVerifiedLabel = "تم التحقق",
+    abiUnverifiedLabel = "غير متحقق (يتطلب بناء NDK)",
+    abiUnsupportedLabel = "غير مدعوم",
+    rescanLibBtn = "إعادة فحص libPlay.so",
+    moduleDescriptions = mapOf(
+        ":app" to "واجهة Jetpack Compose ومنتقي SAF وخادم GitHub Actions البعيد والإعدادات و PlayGameActivity ووحدة التحكم اللمسية.",
+        ":emulator-api" to "عقد Ps2EmulatorEngine المستقل وتقارير فحص المعماريات وفاحص ترويسة ISO-9660/SYSTEM.CNF.",
+        ":emulator-ndk-bridge" to "فئات Play! JNI الرسمية وملف GameConfig.xml وبناء CMakeLists.txt الرسمي لإنتاج libPlay.so.",
+        ":apk-packager" to "مسار بناء APK من 10 مراحل وفاحص ApkArchiveVerifier (ZIP/DEX/ARSC/ELF/التوقيع) ومولّد Manifest."
+    ),
+    defaultGameTitle = "لعبة PlayStation 2",
+    missingIsoUriError = "لم يتم تمرير رابط ISO إلى PlayGameActivity.",
+    bootIsoFailedError = "فشل إقلاع ملف ISO عبر محرك Play!.",
+    backBtn = "رجوع",
+    settingsHeadline = "الإعدادات",
+    settingsSubtitle = "إعداد خادم بناء Gradle البعيد واللغة والمظهر ومعلومات محرك Play!.",
+    backendSectionTitle = "خادم بناء Gradle البعيد (GitHub Actions)",
+    backendSectionDesc = "يشغّل مسار Gradle + Android SDK 35 + NDK 25.2 + AAPT2/D8/zipalign/apksigner الحقيقي وينزّل ملف APK بعد التحقق منه.",
+    remoteOwnerLabel = "مالك المستودع",
+    remoteRepoLabel = "اسم المستودع",
+    remoteBranchLabel = "الفرع (Branch)",
+    signingModeLabel = "وضع توقيع APK",
+    signingModeReleaseTitle = "مفتاح إصدار مؤقت (v1/v2/v3)",
+    signingModeReleaseDesc = "ينشئ مفتاح PKCS#12 مؤقتًا لكل بناء ثم يحذفه مباشرة بعد apksigner.",
+    signingModeDebugTitle = "مفتاح تجريبي (Debug CI)",
+    signingModeDebugDesc = "توقيع تجريبي سريع لاختبار التثبيت الجانبي.",
+    githubTokenLabel = "رمز GitHub (صلاحية Actions قراءة وكتابة)",
+    githubTokenPlaceholder = "github_pat_... أو ghp_...",
+    saveBackendBtn = "حفظ إعدادات الخادم",
+    clearTokenBtn = "مسح الرمز",
+    testConnectionBtn = "اختبار الاتصال",
+    testingConnectionBtn = "جارٍ الاختبار...",
+    languageSectionTitle = "اللغة واتجاه الواجهة",
+    languageSectionDesc = "يُحفظ الاختيار تلقائياً بعد إعادة تشغيل التطبيق. العربية تفعّل اتجاه العرض من اليمين إلى اليسار (RTL).",
+    languageEnglish = "English",
+    languageEnglishDesc = "واجهة إنجليزية من اليسار إلى اليسار (LTR)",
+    languageArabic = "العربية",
+    languageArabicDesc = "واجهة عربية كاملة من اليمين إلى اليسار (RTL)",
+    appearanceSectionTitle = "المظهر",
+    appearanceSectionDesc = "الوضع الداكن هو الافتراضي ويمكن التبديل في أي وقت.",
+    themeDarkTitle = "الوضع الداكن (Dark Mode)",
+    themeDarkDesc = "واجهة داكنة مريحة وعالية التباين (#0B0F17)",
+    themeLightTitle = "الوضع الفاتح (Light Mode)",
+    themeLightDesc = "ألوان نهارية واضحة ومشرقة (#F8FAFC)",
+    themeSystemTitle = "افتراضي النظام (System Default)",
+    themeSystemDesc = "اتباع سمة أندرويد التلقائية (فاتح / داكن)",
+    aboutSectionTitle = "حول التطبيق",
+    aboutAppSummary = "أداة أندرويد لفحص أقراص PS2 وبناء وتوقيع حزم APK حول محاكي Play! مفتوح المصدر المعتمد على HLE BIOS مدمج.",
+    versionLabel = "إصدار التطبيق",
+    appIdLabel = "معرّف الحزمة",
+    engineCoreLabel = "نواة المحاكاة",
+    engineCoreValue = "Play! (jpd002/Play-) · HLE BIOS مدمج",
+    licenseLabel = "الترخيص",
+    licenseValue = "رخصة BSD ثنائية البنود (2-Clause BSD)",
+    systemInfoSectionTitle = "معلومات النظام",
+    androidVersionLabel = "نظام أندرويد",
+    deviceModelLabel = "طراز الجهاز",
+    deviceAbisLabel = "معماريات المعالج المدعومة",
+    buildAbiLabel = "معمارية بناء APK",
+    nativeLibStateLabel = "حالة مكتبة libPlay.so",
+    nativeLibReadyValue = "محمّلة ومتحقق من صيغة ELF",
+    nativeLibMissingValue = "غير مترجمة / مفقودة للمعمارية النشطة",
+    nativeLibCheckingValue = "جارٍ الفحص..."
+)
+
+fun appStringsFor(language: AppLanguage): AppStrings = when (language) {
+    AppLanguage.ENGLISH -> EnglishStrings
+    AppLanguage.ARABIC -> ArabicStrings
+}
+
+val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }`,
+    },
+    {
+      path: 'app/src/main/java/com/ps2apkbuilder/app/settings/SettingsPreferences.kt',
+      module: ':app',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.app.settings
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.ps2apkbuilder.packager.ApkSigningMode
+import com.ps2apkbuilder.packager.RemoteBuildConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "ps2_apk_builder_settings"
+)
+
+enum class AppLanguage(val code: String) {
+    ENGLISH("en"),
+    ARABIC("ar");
+
+    companion object {
+        fun fromCode(code: String?): AppLanguage =
+            entries.firstOrNull { it.code == code } ?: ENGLISH
+    }
+}
+
+enum class AppThemeMode(val storageKey: String) {
+    DARK("dark"),
+    LIGHT("light"),
+    SYSTEM("system");
+
+    companion object {
+        fun fromKey(key: String?): AppThemeMode =
+            entries.firstOrNull { it.storageKey == key } ?: DARK
+    }
+}
+
+data class UserSettings(
+    val language: AppLanguage = AppLanguage.ENGLISH,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val remoteOwner: String = RemoteBuildConfig.DEFAULT_OWNER,
+    val remoteRepo: String = RemoteBuildConfig.DEFAULT_REPO,
+    val remoteBranch: String = RemoteBuildConfig.DEFAULT_BRANCH,
+    val githubToken: String = "",
+    val signingMode: ApkSigningMode = ApkSigningMode.EPHEMERAL_RELEASE
+) {
+    fun toRemoteBuildConfig(): RemoteBuildConfig = RemoteBuildConfig(
+        owner = remoteOwner.trim().ifEmpty { RemoteBuildConfig.DEFAULT_OWNER },
+        repo = remoteRepo.trim().ifEmpty { RemoteBuildConfig.DEFAULT_REPO },
+        branch = remoteBranch.trim().ifEmpty { RemoteBuildConfig.DEFAULT_BRANCH },
+        workflowFile = RemoteBuildConfig.DEFAULT_WORKFLOW,
+        githubToken = githubToken.trim()
+    )
+}
+
+class SettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val LANGUAGE = stringPreferencesKey("app_language")
+        val THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val REMOTE_OWNER = stringPreferencesKey("remote_owner")
+        val REMOTE_REPO = stringPreferencesKey("remote_repo")
+        val REMOTE_BRANCH = stringPreferencesKey("remote_branch")
+        val GITHUB_TOKEN = stringPreferencesKey("remote_github_token")
+        val SIGNING_MODE = stringPreferencesKey("apk_signing_mode")
+    }
+
+    val settingsFlow: Flow<UserSettings> = context.settingsDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(androidx.datastore.preferences.core.emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
+            UserSettings(
+                language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
+                themeMode = AppThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+                remoteOwner = prefs[Keys.REMOTE_OWNER]?.ifBlank { null } ?: RemoteBuildConfig.DEFAULT_OWNER,
+                remoteRepo = prefs[Keys.REMOTE_REPO]?.ifBlank { null } ?: RemoteBuildConfig.DEFAULT_REPO,
+                remoteBranch = prefs[Keys.REMOTE_BRANCH]?.ifBlank { null } ?: RemoteBuildConfig.DEFAULT_BRANCH,
+                githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+                signingMode = ApkSigningMode.fromWorkflowValue(prefs[Keys.SIGNING_MODE])
+            )
+        }
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LANGUAGE] = language.code
+        }
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.storageKey
+        }
+    }
+
+    suspend fun setRemoteRepository(owner: String, repo: String, branch: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_OWNER] = owner.trim()
+            prefs[Keys.REMOTE_REPO] = repo.trim()
+            prefs[Keys.REMOTE_BRANCH] = branch.trim()
+        }
+    }
+
+    suspend fun setGithubToken(token: String) {
+        context.settingsDataStore.edit { prefs ->
+            val trimmed = token.trim()
+            if (trimmed.isEmpty()) {
+                prefs.remove(Keys.GITHUB_TOKEN)
+            } else {
+                prefs[Keys.GITHUB_TOKEN] = trimmed
+            }
+        }
+    }
+
+    suspend fun setSigningMode(mode: ApkSigningMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SIGNING_MODE] = mode.workflowValue
         }
     }
 }`,
@@ -2790,55 +5869,1050 @@ object ManifestTemplateGenerator {
       language: 'kotlin',
       content: `package com.ps2apkbuilder.packager
 
-import android.net.Uri
 import com.ps2apkbuilder.emulator.api.IsoMetadata
 import com.ps2apkbuilder.emulator.api.Ps2EmulatorEngine
+import com.ps2apkbuilder.emulator.api.RuntimeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
+data class BuildSnapshot(
+    val stages: List<BuildStageProgress>,
+    val outcome: ApkBuildOutcome
+)
+
+/**
+ * Coordinates the 10-stage APK build pipeline:
+ * 1. Preparing ISO (sector-16 + SYSTEM.CNF BOOT2 verification)
+ * 2. Preparing build inputs (manifest, package ID, ABI & signing configuration)
+ * 3..10. Delegated to a real [ApkBuildBackend] (remote GitHub Actions Gradle/SDK runner
+ *        that runs AAPT2, D8, Play! NDK compilation, Gradle assembly, zipalign, apksigner,
+ *        artifact download, and binary APK verification).
+ *
+ * Strictly honest: never reports 100% or [ApkBuildOutcome.Succeeded] before a real,
+ * nonzero, signed, aligned, ELF-verified APK exists and passes inspection.
+ */
 class ApkBuildPipeline(
     private val emulatorEngine: Ps2EmulatorEngine,
-    private val verifyIsoReadable: suspend (Uri) -> Result<IsoMetadata>
+    private val verifyIsoReadable: suspend (String) -> Result<IsoMetadata>,
+    private val buildBackend: ApkBuildBackend = UnconfiguredBuildBackend()
 ) {
     fun initialStages(): List<BuildStageProgress> = listOf(
-        BuildStageProgress(BuildStageId.VALIDATE_ISO_HEADER, "Validate PS2 ISO-9660 Disc Image", "Verify CD001, SYSTEM.CNF BOOT2, and readable URI."),
-        BuildStageProgress(BuildStageId.VALIDATE_PACKAGE_CONFIG, "Validate Game & Package Metadata", "Verify title, applicationId, and ABIs."),
-        BuildStageProgress(BuildStageId.GENERATE_MANIFEST_AND_RESOURCES, "Prepare Wrapper Manifest & Icon Resources", "Generate standalone AndroidManifest.xml."),
-        BuildStageProgress(BuildStageId.VERIFY_NATIVE_ENGINE_LIBS, "Verify Native PS2 Emulator Core (libPlay.so)", "Check compiled libPlay.so for target ABI."),
-        BuildStageProgress(BuildStageId.ASSEMBLE_AND_SIGN_APK, "Compile Resources, Package & Sign APK", "Invoke AAPT2, D8, zipalign, and apksigner.")
+        BuildStageProgress(
+            id = BuildStageId.PREPARING_ISO,
+            title = "Preparing ISO",
+            description = "Verify ISO-9660 Sector 16 (CD001), SYSTEM.CNF BOOT2 entry, and readable SAF stream."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.PREPARING_BUILD_INPUTS,
+            title = "Preparing build inputs",
+            description = "Validate game title, Android applicationId, target ABIs, and wrapper manifest inputs."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.COMPILING_RESOURCES,
+            title = "Compiling resources",
+            description = "Validate Android SDK / AAPT2 toolchain and compile Android XML/mipmap resources."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.COMPILING_DEX,
+            title = "Compiling DEX",
+            description = "Compile Kotlin/Java sources (including Play! JNI bridge) into DEX via D8."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.INTEGRATING_NATIVE_LIBRARIES,
+            title = "Integrating native libraries",
+            description = "Compile & package Play! native engine (libPlay.so) for selected ARM64/ARM32 ABIs."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.ASSEMBLING_APK,
+            title = "Assembling APK",
+            description = "Execute Gradle release assembly (:app:assembleArm64Release / :app:assembleArm32Release)."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.ALIGNING_APK,
+            title = "Aligning APK",
+            description = "Run Android SDK zipalign (-p -f 4) and verify 4-byte ZIP entry alignment."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.SIGNING_APK,
+            title = "Signing APK",
+            description = "Sign APK with apksigner (v1/v2/v3) without exposing keystore credentials."
+        ),
+        BuildStageProgress(
+            id = BuildStageId.DOWNLOADING_APK,
+            title = "Downloading APK",
+            description = if (buildBackend.isRemoteBackend) {
+                "Download signed APK artifact from \${buildBackend.backendDisplayName} to device storage."
+            } else {
+                "Transfer generated APK artifact to verified local output storage."
+            }
+        ),
+        BuildStageProgress(
+            id = BuildStageId.VERIFYING_APK,
+            title = "Verifying APK",
+            description = "Verify nonzero APK file size, ZIP/DEX/ARSC/ELF headers, alignment, and signature."
+        )
     )
 
     fun execute(request: ApkBuildRequest): Flow<BuildSnapshot> = flow {
         val stages = initialStages().toMutableList()
-        val verified = verifyIsoReadable(request.isoUri)
-        if (verified.isFailure) {
-            val err = verified.exceptionOrNull()?.message ?: "ISO URI is unreadable."
-            stages[0] = stages[0].copy(status = StepStatus.FAILED, detailMessage = err)
-            emit(BuildSnapshot(stages, ApkBuildOutcome.Failed(BuildStageId.VALIDATE_ISO_HEADER, err, "Re-select the .iso file via the picker.")))
-            return@flow
-        }
-        val meta = verified.getOrThrow()
-        if (!meta.hasIso9660Signature || !meta.isPlayStation2Disc || meta.sizeBytes <= 0L) {
-            stages[0] = stages[0].copy(status = StepStatus.FAILED, detailMessage = meta.validationDetail)
-            emit(BuildSnapshot(stages, ApkBuildOutcome.Failed(BuildStageId.VALIDATE_ISO_HEADER, meta.validationDetail, "Select a valid PlayStation 2 .iso disc image.")))
-            return@flow
-        }
-        stages[0] = stages[0].copy(status = StepStatus.PASSED, detailMessage = meta.validationDetail)
-        stages[1] = stages[1].copy(status = StepStatus.PASSED)
-        stages[2] = stages[2].copy(status = StepStatus.PASSED)
+        val indexByStage = stages.withIndex().associate { it.value.id to it.index }
 
-        val nativeResult = emulatorEngine.verifyNativeLibrariesForAbis(request.targetAbis)
-        if (nativeResult.isFailure) {
-            stages[3] = stages[3].copy(status = StepStatus.FAILED, detailMessage = nativeResult.exceptionOrNull()?.message)
-            stages[4] = stages[4].copy(status = StepStatus.BLOCKED, detailMessage = "Skipped: native libPlay.so binary missing.")
-            emit(BuildSnapshot(stages, ApkBuildOutcome.Failed(
-                BuildStageId.VERIFY_NATIVE_ENGINE_LIBS,
-                nativeResult.exceptionOrNull()?.message ?: "Missing libPlay.so",
-                "Compile libPlay.so via gradle :app:assembleArm64Release / :app:assembleArm32Release using Android NDK and CMake 3.31.1."
-            )))
+        fun updateStage(
+            stageId: BuildStageId,
+            status: StepStatus,
+            detail: String? = null
+        ) {
+            val idx = indexByStage[stageId] ?: return
+            stages[idx] = stages[idx].copy(
+                status = status,
+                detailMessage = detail ?: stages[idx].detailMessage
+            )
+        }
+
+        fun emitSnapshot(outcome: ApkBuildOutcome) = BuildSnapshot(stages.toList(), outcome)
+
+        // Stage 1: Preparing ISO
+        updateStage(BuildStageId.PREPARING_ISO, StepStatus.RUNNING)
+        emit(emitSnapshot(ApkBuildOutcome.InProgress(0.05f, BuildStageId.PREPARING_ISO)))
+
+        val verifiedResult = verifyIsoReadable(request.isoUri)
+        if (verifiedResult.isFailure) {
+            val err = verifiedResult.exceptionOrNull()?.message
+                ?: "Selected ISO URI is no longer readable or permission was revoked."
+            updateStage(BuildStageId.PREPARING_ISO, StepStatus.FAILED, err)
+            emit(
+                emitSnapshot(
+                    ApkBuildOutcome.Failed(
+                        failedStage = BuildStageId.PREPARING_ISO,
+                        errorCode = BuildErrorCode.INVALID_ISO,
+                        reason = err,
+                        remediation = "Re-select the .iso file using the Android file picker to restore read permission."
+                    )
+                )
+            )
             return@flow
+        }
+
+        val liveMetadata = verifiedResult.getOrThrow()
+        if (!liveMetadata.hasIso9660Signature || !liveMetadata.isPlayStation2Disc || liveMetadata.sizeBytes <= 0L) {
+            updateStage(BuildStageId.PREPARING_ISO, StepStatus.FAILED, liveMetadata.validationDetail)
+            emit(
+                emitSnapshot(
+                    ApkBuildOutcome.Failed(
+                        failedStage = BuildStageId.PREPARING_ISO,
+                        errorCode = BuildErrorCode.INVALID_ISO,
+                        reason = liveMetadata.validationDetail,
+                        remediation = "Select a valid, uncompressed PlayStation 2 .iso disc image containing CD001 & SYSTEM.CNF."
+                    )
+                )
+            )
+            return@flow
+        }
+
+        updateStage(
+            BuildStageId.PREPARING_ISO,
+            StepStatus.PASSED,
+            liveMetadata.validationDetail
+        )
+        emit(emitSnapshot(ApkBuildOutcome.InProgress(0.12f, BuildStageId.PREPARING_BUILD_INPUTS)))
+
+        // Stage 2: Preparing build inputs
+        updateStage(BuildStageId.PREPARING_BUILD_INPUTS, StepStatus.RUNNING)
+        emit(emitSnapshot(ApkBuildOutcome.InProgress(0.15f, BuildStageId.PREPARING_BUILD_INPUTS)))
+
+        if (request.gameName.isBlank() ||
+            !ManifestTemplateGenerator.isValidPackageName(request.packageName) ||
+            request.targetAbis.isEmpty()
+        ) {
+            val msg = "Invalid game name, package identifier, or empty ABI target list."
+            updateStage(BuildStageId.PREPARING_BUILD_INPUTS, StepStatus.FAILED, msg)
+            emit(
+                emitSnapshot(
+                    ApkBuildOutcome.Failed(
+                        failedStage = BuildStageId.PREPARING_BUILD_INPUTS,
+                        errorCode = BuildErrorCode.GRADLE_EXECUTION_FAILURE,
+                        reason = msg,
+                        remediation = "Provide a non-empty game name, valid reverse-domain applicationId, and at least one ABI."
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val manifestXml = ManifestTemplateGenerator.generateAndroidManifestXml(
+            gameName = request.gameName.trim(),
+            packageName = request.packageName.trim(),
+            targetAbis = request.targetAbis
+        )
+        val runtimePropsResult = emulatorEngine.prepareRuntimeManifest(
+            RuntimeConfig(
+                packageName = request.packageName.trim(),
+                gameTitle = request.gameName.trim(),
+                targetAbis = request.targetAbis
+            )
+        )
+        if (runtimePropsResult.isFailure) {
+            val err = runtimePropsResult.exceptionOrNull()?.message ?: "Failed to prepare runtime manifest."
+            updateStage(BuildStageId.PREPARING_BUILD_INPUTS, StepStatus.FAILED, err)
+            emit(
+                emitSnapshot(
+                    ApkBuildOutcome.Failed(
+                        failedStage = BuildStageId.PREPARING_BUILD_INPUTS,
+                        errorCode = BuildErrorCode.GRADLE_EXECUTION_FAILURE,
+                        reason = err,
+                        remediation = "Verify emulator runtime configuration."
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val serialInfo = liveMetadata.volumeIdentifier?.takeIf { it.isNotBlank() } ?: liveMetadata.displayName
+        updateStage(
+            BuildStageId.PREPARING_BUILD_INPUTS,
+            StepStatus.PASSED,
+            "Prepared inputs (\${manifestXml.length}B manifest, \${request.packageName.trim()}, ISO ID: $serialInfo, mode: \${request.signingMode.workflowValue})."
+        )
+        emit(emitSnapshot(ApkBuildOutcome.InProgress(0.20f, BuildStageId.COMPILING_RESOURCES)))
+
+        // Stages 3..10: Real APK Build Backend Execution
+        var terminalReceived = false
+        buildBackend.buildAndVerifyApk(request).collect { event ->
+            when (event) {
+                is BackendEvent.StageUpdate -> {
+                    updateStage(event.stage, event.status, event.detail)
+                    val clampedProgress = event.overallProgress.coerceIn(0.20f, 0.99f)
+                    emit(
+                        emitSnapshot(
+                            ApkBuildOutcome.InProgress(
+                                overallProgress = clampedProgress,
+                                activeStage = event.stage,
+                                statusNote = event.statusNote
+                            )
+                        )
+                    )
+                }
+
+                is BackendEvent.Failed -> {
+                    terminalReceived = true
+                    updateStage(event.failedStage, StepStatus.FAILED, event.reason)
+                    val failedIdx = indexByStage[event.failedStage] ?: stages.lastIndex
+                    for (i in (failedIdx + 1) until stages.size) {
+                        if (stages[i].status == StepStatus.PENDING || stages[i].status == StepStatus.RUNNING) {
+                            stages[i] = stages[i].copy(
+                                status = StepStatus.BLOCKED,
+                                detailMessage = "Blocked due to failure at \${stages[failedIdx].title}."
+                            )
+                        }
+                    }
+                    emit(
+                        emitSnapshot(
+                            ApkBuildOutcome.Failed(
+                                failedStage = event.failedStage,
+                                errorCode = event.errorCode,
+                                reason = event.reason,
+                                remediation = event.remediation
+                            )
+                        )
+                    )
+                }
+
+                is BackendEvent.Completed -> {
+                    if (!event.report.signatureVerified || event.report.apkSizeBytes <= 0L) {
+                        terminalReceived = true
+                        val err = "Backend completed without a verified nonzero signed APK."
+                        updateStage(BuildStageId.VERIFYING_APK, StepStatus.FAILED, err)
+                        emit(
+                            emitSnapshot(
+                                ApkBuildOutcome.Failed(
+                                    failedStage = BuildStageId.VERIFYING_APK,
+                                    errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
+                                    reason = err,
+                                    remediation = "Inspect remote workflow logs and retry build."
+                                )
+                            )
+                        )
+                    } else {
+                        terminalReceived = true
+                        for (i in stages.indices) {
+                            if (stages[i].status != StepStatus.PASSED) {
+                                stages[i] = stages[i].copy(status = StepStatus.PASSED)
+                            }
+                        }
+                        emit(emitSnapshot(ApkBuildOutcome.Succeeded(event.report)))
+                    }
+                }
+            }
+        }
+
+        if (!terminalReceived) {
+            updateStage(
+                BuildStageId.VERIFYING_APK,
+                StepStatus.FAILED,
+                "Build backend terminated before producing a verified APK."
+            )
+            emit(
+                emitSnapshot(
+                    ApkBuildOutcome.Failed(
+                        failedStage = BuildStageId.VERIFYING_APK,
+                        errorCode = BuildErrorCode.APK_VERIFICATION_FAILURE,
+                        reason = "Build backend stream ended unexpectedly without APK verification.",
+                        remediation = "Check network connectivity and retry."
+                    )
+                )
+            )
         }
     }
+}`,
+    },
+    {
+      path: 'apk-packager/src/test/java/com/ps2apkbuilder/packager/ApkBuildPipelineTest.kt',
+      module: ':apk-packager',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.packager
+
+import com.ps2apkbuilder.emulator.api.AbiVerificationReport
+import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import com.ps2apkbuilder.emulator.api.EngineStatus
+import com.ps2apkbuilder.emulator.api.IsoMetadata
+import com.ps2apkbuilder.emulator.api.Ps2EmulatorEngine
+import com.ps2apkbuilder.emulator.api.RuntimeConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ApkBuildPipelineTest {
+
+    private val fakeEngine = object : Ps2EmulatorEngine {
+        override val engineName: String = "Play!"
+        override val licenseName: String = "2-Clause BSD"
+        override val sourceRepositoryUrl: String = "https://github.com/jpd002/Play-"
+        override suspend fun inspectCapabilities(): EngineStatus = EngineStatus.MissingNativeCore(emptyList())
+        override suspend fun verifyAbi(abi: EmulatorAbi) = AbiVerificationReport(abi, false, false, false, "test")
+        override suspend fun prepareRuntimeManifest(config: RuntimeConfig): Result<Map<String, String>> =
+            Result.success(mapOf("packageName" to config.packageName))
+        override suspend fun bootIso(isoUri: String, config: RuntimeConfig): Result<Unit> = Result.success(Unit)
+        override suspend fun pauseEmulation() {}
+        override suspend fun resumeEmulation() {}
+        override suspend fun stopEmulation() {}
+        override fun sendControllerInput(buttonMask: Int, leftX: Float, leftY: Float, rightX: Float, rightY: Float) {}
+    }
+
+    private val validMetadata = IsoMetadata(
+        displayName = "ArmyMenRTS.iso",
+        filePath = "/storage/emulated/0/ArmyMenRTS.iso",
+        sizeBytes = 700_000_000L,
+        volumeIdentifier = "SLUS_20461",
+        bootExecutable = "cdrom0:\\\\SLUS_204.61;1",
+        hasIso9660Signature = true,
+        isPlayStation2Disc = true,
+        validationDetail = "Verified ISO-9660 CD001 & PLAYSTATION BOOT2"
+    )
+
+    private fun sampleRequest() = ApkBuildRequest(
+        isoUri = "content://com.android.externalstorage.documents/document/primary%3AArmyMenRTS.iso",
+        isoMetadata = validMetadata,
+        gameName = "Army Men RTS",
+        packageName = "com.ps2game.armymenrts",
+        targetAbis = setOf(EmulatorAbi.ARM64_V8A)
+    )
+
+    @Test
+    fun initialStages_containsAllTenExplicitBuildStages() {
+        val pipeline = ApkBuildPipeline(fakeEngine, { Result.success(validMetadata) })
+        val stages = pipeline.initialStages()
+        assertEquals(10, stages.size)
+        assertEquals(BuildStageId.PREPARING_ISO, stages.first().id)
+        assertEquals(BuildStageId.VERIFYING_APK, stages.last().id)
+    }
+
+    @Test
+    fun execute_withUnconfiguredBackend_neverFakesSuccess() = runBlocking {
+        val pipeline = ApkBuildPipeline(
+            emulatorEngine = fakeEngine,
+            verifyIsoReadable = { Result.success(validMetadata) },
+            buildBackend = UnconfiguredBuildBackend()
+        )
+        val snapshots = pipeline.execute(sampleRequest()).toList()
+        val finalOutcome = snapshots.last().outcome
+        assertTrue(finalOutcome is ApkBuildOutcome.Failed)
+        val failed = finalOutcome as ApkBuildOutcome.Failed
+        assertEquals(BuildErrorCode.MISSING_ANDROID_SDK, failed.errorCode)
+        assertEquals(BuildStageId.COMPILING_RESOURCES, failed.failedStage)
+    }
+
+    @Test
+    fun execute_rejectsUnverifiedZeroByteBackendCompletion() = runBlocking {
+        val dishonestBackend = object : ApkBuildBackend {
+            override val isRemoteBackend: Boolean = true
+            override val backendDisplayName: String = "Test Backend"
+            override fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent> = flow {
+                emit(
+                    BackendEvent.Completed(
+                        VerifiedApkReport(
+                            outputApkPath = "/tmp/fake.apk",
+                            apkSizeBytes = 0L,
+                            verifiedAbis = emptyList(),
+                            packageName = request.packageName,
+                            isRemoteBuild = true,
+                            signatureVerified = false,
+                            alignmentVerified = false,
+                            signingMode = ApkSigningMode.EPHEMERAL_RELEASE,
+                            engineIntegrationSummary = "none",
+                            standaloneIsoLimitation = "none"
+                        )
+                    )
+                )
+            }
+        }
+        val pipeline = ApkBuildPipeline(fakeEngine, { Result.success(validMetadata) }, dishonestBackend)
+        val snapshots = pipeline.execute(sampleRequest()).toList()
+        val failed = snapshots.last().outcome as ApkBuildOutcome.Failed
+        assertEquals(BuildErrorCode.APK_VERIFICATION_FAILURE, failed.errorCode)
+        assertEquals(BuildStageId.VERIFYING_APK, failed.failedStage)
+    }
+
+    @Test
+    fun execute_succeedsOnlyAfterVerifiedSignedNonzeroReport() = runBlocking {
+        val verifiedBackend = object : ApkBuildBackend {
+            override val isRemoteBackend: Boolean = true
+            override val backendDisplayName: String = "GitHub Actions Gradle Runner"
+            override fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent> = flow {
+                emit(
+                    BackendEvent.StageUpdate(
+                        stage = BuildStageId.ASSEMBLING_APK,
+                        status = StepStatus.RUNNING,
+                        detail = "Running :app:assembleArm64Release",
+                        overallProgress = 0.70f
+                    )
+                )
+                emit(
+                    BackendEvent.Completed(
+                        VerifiedApkReport(
+                            outputApkPath = "/storage/emulated/0/Download/ps2-arm64-v8a.apk",
+                            apkSizeBytes = 98_500_000L,
+                            verifiedAbis = listOf(EmulatorAbi.ARM64_V8A),
+                            packageName = request.packageName,
+                            isRemoteBuild = true,
+                            remoteRunUrl = "https://github.com/mohamedtaher7019-crypto/ps2-to-apk/actions/runs/17",
+                            signatureVerified = true,
+                            alignmentVerified = true,
+                            signingMode = ApkSigningMode.EPHEMERAL_RELEASE,
+                            certificateSha256 = "AA:BB:CC",
+                            engineIntegrationSummary = "libPlay.so compiled for arm64-v8a",
+                            standaloneIsoLimitation = "Booted via SAF"
+                        )
+                    )
+                )
+            }
+        }
+        val pipeline = ApkBuildPipeline(fakeEngine, { Result.success(validMetadata) }, verifiedBackend)
+        val snapshots = pipeline.execute(sampleRequest()).toList()
+        val terminal = snapshots.last()
+        assertTrue(terminal.outcome is ApkBuildOutcome.Succeeded)
+        assertTrue(terminal.stages.all { it.status == StepStatus.PASSED })
+    }
+}`,
+    },
+    {
+      path: 'apk-packager/src/test/java/com/ps2apkbuilder/packager/ApkArchiveVerifierTest.kt',
+      module: ':apk-packager',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.packager
+
+import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class ApkArchiveVerifierTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun verify_rejectsEmptyFile() {
+        val emptyFile = tempFolder.newFile("empty.apk")
+        val result = ApkArchiveVerifier.verify(emptyFile, setOf(EmulatorAbi.ARM64_V8A))
+        assertFalse(result.isValidSignedApk)
+        assertEquals(0L, result.fileSizeBytes)
+    }
+
+    @Test
+    fun verify_rejectsUnsignedArchive() {
+        val apkFile = tempFolder.newFile("unsigned.apk")
+        ZipOutputStream(FileOutputStream(apkFile)).use { zos ->
+            writeZipEntry(zos, "AndroidManifest.xml", byteArrayOf(1, 2, 3, 4))
+            writeZipEntry(zos, "classes.dex", byteArrayOf(0x64, 0x65, 0x78, 0x0A))
+            writeZipEntry(zos, "resources.arsc", byteArrayOf(2, 0, 12, 0))
+            writeZipEntry(zos, "assets/GameConfig.xml", "<GameConfig />".toByteArray())
+            writeZipEntry(zos, "lib/arm64-v8a/libPlay.so", createMinimalElfHeader(is64Bit = true))
+        }
+
+        val result = ApkArchiveVerifier.verify(apkFile, setOf(EmulatorAbi.ARM64_V8A))
+        assertFalse(result.isValidSignedApk)
+        assertTrue(result.hasManifest)
+        assertTrue(result.hasDex)
+        assertTrue(result.hasResources)
+        assertTrue(result.hasPlayGameConfig)
+        assertEquals(listOf(EmulatorAbi.ARM64_V8A), result.verifiedAbis)
+        assertFalse(result.hasV1Signature)
+        assertFalse(result.hasApkSigBlockV2OrV3)
+    }
+
+    @Test
+    fun verify_rejectsWrongAbiElfHeader() {
+        val apkFile = tempFolder.newFile("wrong-abi.apk")
+        ZipOutputStream(FileOutputStream(apkFile)).use { zos ->
+            writeZipEntry(zos, "AndroidManifest.xml", byteArrayOf(1, 2, 3, 4))
+            writeZipEntry(zos, "classes.dex", byteArrayOf(0x64, 0x65, 0x78, 0x0A))
+            writeZipEntry(zos, "resources.arsc", byteArrayOf(2, 0, 12, 0))
+            writeZipEntry(zos, "assets/GameConfig.xml", "<GameConfig />".toByteArray())
+            // Provide 32-bit ARM ELF under arm64-v8a directory -> must fail ABI check
+            writeZipEntry(zos, "lib/arm64-v8a/libPlay.so", createMinimalElfHeader(is64Bit = false))
+            writeZipEntry(zos, "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\\n".toByteArray())
+            writeZipEntry(zos, "META-INF/CERT.SF", "Signature-Version: 1.0\\n".toByteArray())
+            writeZipEntry(zos, "META-INF/CERT.RSA", byteArrayOf(0x30, 0x82.toByte(), 0x01, 0x00))
+        }
+
+        val result = ApkArchiveVerifier.verify(apkFile, setOf(EmulatorAbi.ARM64_V8A))
+        assertFalse(result.isValidSignedApk)
+        assertTrue(result.verifiedAbis.isEmpty())
+    }
+
+    @Test
+    fun verify_acceptsValidSignedArchiveWithMatchingElf() {
+        val apkFile = tempFolder.newFile("valid-signed.apk")
+        ZipOutputStream(FileOutputStream(apkFile)).use { zos ->
+            writeZipEntry(zos, "AndroidManifest.xml", byteArrayOf(1, 2, 3, 4))
+            writeZipEntry(zos, "classes.dex", byteArrayOf(0x64, 0x65, 0x78, 0x0A))
+            writeZipEntry(zos, "resources.arsc", byteArrayOf(2, 0, 12, 0))
+            writeZipEntry(zos, "assets/GameConfig.xml", "<GameConfig />".toByteArray())
+            writeZipEntry(zos, "lib/arm64-v8a/libPlay.so", createMinimalElfHeader(is64Bit = true))
+            writeZipEntry(zos, "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\\n".toByteArray())
+            writeZipEntry(zos, "META-INF/CERT.SF", "Signature-Version: 1.0\\n".toByteArray())
+            writeZipEntry(zos, "META-INF/CERT.RSA", byteArrayOf(0x30, 0x82.toByte(), 0x01, 0x00))
+        }
+
+        val result = ApkArchiveVerifier.verify(apkFile, setOf(EmulatorAbi.ARM64_V8A))
+        assertTrue(result.isValidSignedApk)
+        assertTrue(result.hasV1Signature)
+        assertEquals(listOf(EmulatorAbi.ARM64_V8A), result.verifiedAbis)
+    }
+
+    private fun writeZipEntry(zos: ZipOutputStream, name: String, bytes: ByteArray) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(bytes)
+        zos.closeEntry()
+    }
+
+    private fun createMinimalElfHeader(is64Bit: Boolean): ByteArray {
+        val header = ByteArray(24)
+        header[0] = 0x7F
+        header[1] = 'E'.code.toByte()
+        header[2] = 'L'.code.toByte()
+        header[3] = 'F'.code.toByte()
+        header[4] = if (is64Bit) 2 else 1 // ELF64 vs ELF32
+        header[5] = 1 // Little endian
+        header[6] = 1 // EV_CURRENT
+        val machine = if (is64Bit) 183 else 40 // EM_AARCH64 vs EM_ARM
+        ByteBuffer.wrap(header, 18, 2)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(machine.toShort())
+        return header
+    }
+}`,
+    },
+    {
+      path: 'apk-packager/src/main/java/com/ps2apkbuilder/packager/ApkArchiveVerifier.kt',
+      module: ':apk-packager',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.packager
+
+import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
+
+data class ApkArchiveInspection(
+    val fileSizeBytes: Long,
+    val hasManifest: Boolean,
+    val hasDex: Boolean,
+    val hasResources: Boolean,
+    val hasPlayGameConfig: Boolean,
+    val verifiedAbis: List<EmulatorAbi>,
+    val hasV1Signature: Boolean,
+    val hasApkSigBlockV2OrV3: Boolean,
+    val isZipAligned4Bytes: Boolean,
+    val failureReason: String? = null
+) {
+    val isValidSignedApk: Boolean
+        get() = failureReason == null &&
+            fileSizeBytes > 0L &&
+            hasManifest &&
+            hasDex &&
+            hasResources &&
+            hasPlayGameConfig &&
+            verifiedAbis.isNotEmpty() &&
+            (hasApkSigBlockV2OrV3 || hasV1Signature)
+}
+
+/**
+ * Pure JVM + Android binary verifier for built APK files.
+ * Verifies ZIP container integrity, DEX/Manifest/ARSC presence, Play! GameConfig.xml,
+ * genuine ELF32/ELF64 headers inside lib/<abi>/libPlay.so, and APK Signing Block v2/v3 or JAR v1 signature.
+ */
+object ApkArchiveVerifier {
+
+    private const val APK_SIG_BLOCK_MAGIC = "APK Sig Block 42"
+    private const val ELF_CLASS_32 = 1
+    private const val ELF_CLASS_64 = 2
+    private const val ELF_MACHINE_ARM = 40
+    private const val ELF_MACHINE_AARCH64 = 183
+
+    fun verify(apkFile: File, expectedAbis: Set<EmulatorAbi>): ApkArchiveInspection {
+        if (!apkFile.exists() || !apkFile.isFile) {
+            return ApkArchiveInspection(
+                fileSizeBytes = 0L,
+                hasManifest = false,
+                hasDex = false,
+                hasResources = false,
+                hasPlayGameConfig = false,
+                verifiedAbis = emptyList(),
+                hasV1Signature = false,
+                hasApkSigBlockV2OrV3 = false,
+                isZipAligned4Bytes = false,
+                failureReason = "APK file does not exist at \${apkFile.absolutePath}."
+            )
+        }
+
+        val sizeBytes = apkFile.length()
+        if (sizeBytes <= 0L) {
+            return ApkArchiveInspection(
+                fileSizeBytes = 0L,
+                hasManifest = false,
+                hasDex = false,
+                hasResources = false,
+                hasPlayGameConfig = false,
+                verifiedAbis = emptyList(),
+                hasV1Signature = false,
+                hasApkSigBlockV2OrV3 = false,
+                isZipAligned4Bytes = false,
+                failureReason = "APK file is empty (0 bytes) at \${apkFile.absolutePath}."
+            )
+        }
+
+        return try {
+            var hasManifest = false
+            var hasDex = false
+            var hasResources = false
+            var hasGameConfig = false
+            var hasManifestMf = false
+            var hasSigFile = false
+            var hasCertFile = false
+            val verifiedAbis = mutableListOf<EmulatorAbi>()
+
+            ZipFile(apkFile).use { zip ->
+                hasManifest = zip.getEntry("AndroidManifest.xml") != null
+                hasDex = zip.getEntry("classes.dex") != null
+                hasResources = zip.getEntry("resources.arsc") != null
+                hasGameConfig = zip.getEntry("assets/GameConfig.xml") != null
+
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val name = entries.nextElement().name
+                    if (name.equals("META-INF/MANIFEST.MF", ignoreCase = true)) {
+                        hasManifestMf = true
+                    } else if (name.startsWith("META-INF/", ignoreCase = true) && name.endsWith(".SF", ignoreCase = true)) {
+                        hasSigFile = true
+                    } else if (
+                        name.startsWith("META-INF/", ignoreCase = true) &&
+                        (name.endsWith(".RSA", ignoreCase = true) ||
+                            name.endsWith(".EC", ignoreCase = true) ||
+                            name.endsWith(".DSA", ignoreCase = true))
+                    ) {
+                        hasCertFile = true
+                    }
+                }
+
+                for (abi in expectedAbis) {
+                    val soEntry = zip.getEntry("lib/\${abi.abiName}/libPlay.so") ?: continue
+                    val header = ByteArray(24)
+                    val bytesRead = zip.getInputStream(soEntry).use { input ->
+                        var total = 0
+                        while (total < header.size) {
+                            val r = input.read(header, total, header.size - total)
+                            if (r <= 0) break
+                            total += r
+                        }
+                        total
+                    }
+                    if (bytesRead >= 20 && isValidElfForAbi(header, abi)) {
+                        verifiedAbis += abi
+                    }
+                }
+            }
+
+            val hasV1 = hasManifestMf && hasSigFile && hasCertFile
+            val hasV2OrV3 = hasApkSigningBlockMagic(apkFile)
+            val aligned4Bytes = checkStoredEntriesAligned(apkFile)
+
+            val failure = when {
+                !hasManifest -> "Missing compiled AndroidManifest.xml in APK."
+                !hasDex -> "Missing classes.dex (D8 DEX output) in APK."
+                !hasResources -> "Missing resources.arsc (AAPT2 compiled resources) in APK."
+                !hasGameConfig -> "Missing assets/GameConfig.xml from Play! engine assets."
+                verifiedAbis.size != expectedAbis.size -> {
+                    val missing = expectedAbis.filterNot { verifiedAbis.contains(it) }
+                        .joinToString(", ") { "lib/\${it.abiName}/libPlay.so" }
+                    "Missing or invalid ELF native Play! libraries: $missing."
+                }
+                !hasV2OrV3 && !hasV1 -> "APK is unsigned (missing APK Signing Block v2/v3 and META-INF v1 signature)."
+                else -> null
+            }
+
+            ApkArchiveInspection(
+                fileSizeBytes = sizeBytes,
+                hasManifest = hasManifest,
+                hasDex = hasDex,
+                hasResources = hasResources,
+                hasPlayGameConfig = hasGameConfig,
+                verifiedAbis = verifiedAbis,
+                hasV1Signature = hasV1,
+                hasApkSigBlockV2OrV3 = hasV2OrV3,
+                isZipAligned4Bytes = aligned4Bytes,
+                failureReason = failure
+            )
+        } catch (err: Exception) {
+            ApkArchiveInspection(
+                fileSizeBytes = sizeBytes,
+                hasManifest = false,
+                hasDex = false,
+                hasResources = false,
+                hasPlayGameConfig = false,
+                verifiedAbis = emptyList(),
+                hasV1Signature = false,
+                hasApkSigBlockV2OrV3 = false,
+                isZipAligned4Bytes = false,
+                failureReason = "Corrupted or unreadable APK archive: \${err.message}"
+            )
+        }
+    }
+
+    private fun isValidElfForAbi(header: ByteArray, abi: EmulatorAbi): Boolean {
+        if (header[0] != 0x7F.toByte() ||
+            header[1] != 'E'.code.toByte() ||
+            header[2] != 'L'.code.toByte() ||
+            header[3] != 'F'.code.toByte()
+        ) {
+            return false
+        }
+        val elfClass = header[4].toInt() and 0xFF
+        val eMachine = ByteBuffer.wrap(header, 18, 2)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .short.toInt() and 0xFFFF
+
+        return when (abi) {
+            EmulatorAbi.ARM64_V8A -> elfClass == ELF_CLASS_64 && eMachine == ELF_MACHINE_AARCH64
+            EmulatorAbi.ARMEABI_V7A -> elfClass == ELF_CLASS_32 && eMachine == ELF_MACHINE_ARM
+        }
+    }
+
+    private fun hasApkSigningBlockMagic(apkFile: File): Boolean {
+        if (apkFile.length() < 64L) return false
+        return try {
+            RandomAccessFile(apkFile, "r").use { raf ->
+                val eocdOffset = findEocdOffset(raf) ?: return false
+                if (eocdOffset < 24L) return false
+                raf.seek(eocdOffset + 16L)
+                val cdOffsetBuf = ByteArray(4)
+                raf.readFully(cdOffsetBuf)
+                val cdOffset = ByteBuffer.wrap(cdOffsetBuf).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                if (cdOffset < 24L || cdOffset > raf.length()) return false
+                raf.seek(cdOffset - 16L)
+                val magicBuf = ByteArray(16)
+                raf.readFully(magicBuf)
+                String(magicBuf, StandardCharsets.US_ASCII) == APK_SIG_BLOCK_MAGIC
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun checkStoredEntriesAligned(apkFile: File): Boolean {
+        return try {
+            RandomAccessFile(apkFile, "r").use { raf ->
+                val eocdOffset = findEocdOffset(raf) ?: return false
+                raf.seek(eocdOffset + 10L)
+                val meta = ByteArray(10)
+                raf.readFully(meta)
+                val buf = ByteBuffer.wrap(meta).order(ByteOrder.LITTLE_ENDIAN)
+                val totalEntries = buf.short.toInt() and 0xFFFF
+                buf.int // cd size
+                val cdOffset = buf.int.toLong() and 0xFFFFFFFFL
+
+                raf.seek(cdOffset)
+                for (i in 0 until totalEntries) {
+                    val cdHeader = ByteArray(46)
+                    raf.readFully(cdHeader)
+                    val cdBuf = ByteBuffer.wrap(cdHeader).order(ByteOrder.LITTLE_ENDIAN)
+                    val sig = cdBuf.int
+                    if (sig != 0x02014b50) return false
+                    cdBuf.position(10)
+                    val compressionMethod = cdBuf.short.toInt() and 0xFFFF
+                    cdBuf.position(28)
+                    val nameLen = cdBuf.short.toInt() and 0xFFFF
+                    val extraLen = cdBuf.short.toInt() and 0xFFFF
+                    val commentLen = cdBuf.short.toInt() and 0xFFFF
+                    cdBuf.position(42)
+                    val localHeaderOffset = cdBuf.int.toLong() and 0xFFFFFFFFL
+
+                    val nameBytes = ByteArray(nameLen)
+                    raf.readFully(nameBytes)
+                    raf.skipBytes(extraLen + commentLen)
+
+                    if (compressionMethod == 0) { // STORED
+                        val savedPos = raf.filePointer
+                        raf.seek(localHeaderOffset + 26L)
+                        val lhLens = ByteArray(4)
+                        raf.readFully(lhLens)
+                        val lhBuf = ByteBuffer.wrap(lhLens).order(ByteOrder.LITTLE_ENDIAN)
+                        val lhNameLen = lhBuf.short.toInt() and 0xFFFF
+                        val lhExtraLen = lhBuf.short.toInt() and 0xFFFF
+                        val dataOffset = localHeaderOffset + 30L + lhNameLen + lhExtraLen
+                        if (dataOffset % 4L != 0L) {
+                            return false
+                        }
+                        raf.seek(savedPos)
+                    }
+                }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun findEocdOffset(raf: RandomAccessFile): Long? {
+        val len = raf.length()
+        if (len < 22L) return null
+        val maxSearch = minOf(len, 65535L + 22L).toInt()
+        val start = len - maxSearch
+        raf.seek(start)
+        val tail = ByteArray(maxSearch)
+        raf.readFully(tail)
+        for (i in tail.size - 22 downTo 0) {
+            if (tail[i] == 0x50.toByte() &&
+                tail[i + 1] == 0x4b.toByte() &&
+                tail[i + 2] == 0x05.toByte() &&
+                tail[i + 3] == 0x06.toByte()
+            ) {
+                return start + i
+            }
+        }
+        return null
+    }
+}`,
+    },
+    {
+      path: 'apk-packager/src/main/java/com/ps2apkbuilder/packager/ApkBuildBackend.kt',
+      module: ':apk-packager',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.packager
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+sealed class BackendEvent {
+    data class StageUpdate(
+        val stage: BuildStageId,
+        val status: StepStatus,
+        val detail: String,
+        val overallProgress: Float,
+        val statusNote: String? = null
+    ) : BackendEvent()
+
+    data class Completed(val report: VerifiedApkReport) : BackendEvent()
+
+    data class Failed(
+        val failedStage: BuildStageId,
+        val errorCode: BuildErrorCode,
+        val reason: String,
+        val remediation: String
+    ) : BackendEvent()
+}
+
+interface ApkBuildBackend {
+    val isRemoteBackend: Boolean
+    val backendDisplayName: String
+
+    fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent>
+}
+
+class UnconfiguredBuildBackend : ApkBuildBackend {
+    override val isRemoteBackend: Boolean = false
+    override val backendDisplayName: String = "No Android SDK / Remote Runner Configured"
+
+    override fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent> = flow {
+        emit(
+            BackendEvent.Failed(
+                failedStage = BuildStageId.COMPILING_RESOURCES,
+                errorCode = BuildErrorCode.MISSING_ANDROID_SDK,
+                reason = "On-device AAPT2 / D8 / zipalign / apksigner toolchain is not bundled inside the Android app, and no remote Gradle build backend token is configured.",
+                remediation = "Open Settings -> Remote Gradle Build Backend and configure a GitHub Actions token for mohamedtaher7019-crypto/ps2-to-apk."
+            )
+        )
+    }
+}`,
+    },
+    {
+      path: 'apk-packager/src/main/java/com/ps2apkbuilder/packager/ApkBuildModels.kt',
+      module: ':apk-packager',
+      language: 'kotlin',
+      content: `package com.ps2apkbuilder.packager
+
+import com.ps2apkbuilder.emulator.api.EmulatorAbi
+import com.ps2apkbuilder.emulator.api.IsoMetadata
+
+enum class ApkSigningMode(val workflowValue: String) {
+    EPHEMERAL_RELEASE("ephemeral-release"),
+    DEBUG("debug");
+
+    companion object {
+        fun fromWorkflowValue(value: String?): ApkSigningMode =
+            entries.firstOrNull { it.workflowValue == value } ?: EPHEMERAL_RELEASE
+    }
+}
+
+data class RemoteBuildConfig(
+    val owner: String = DEFAULT_OWNER,
+    val repo: String = DEFAULT_REPO,
+    val branch: String = DEFAULT_BRANCH,
+    val workflowFile: String = DEFAULT_WORKFLOW,
+    val githubToken: String = ""
+) {
+    companion object {
+        const val DEFAULT_OWNER = "mohamedtaher7019-crypto"
+        const val DEFAULT_REPO = "ps2-to-apk"
+        const val DEFAULT_BRANCH = "main"
+        const val DEFAULT_WORKFLOW = "build-android.yml"
+        private val IDENTIFIER_REGEX = Regex("^[A-Za-z0-9_.-]+$")
+    }
+
+    fun isRepositoryValid(): Boolean =
+        IDENTIFIER_REGEX.matches(owner.trim()) &&
+            IDENTIFIER_REGEX.matches(repo.trim()) &&
+            IDENTIFIER_REGEX.matches(branch.trim()) &&
+            IDENTIFIER_REGEX.matches(workflowFile.trim())
+
+    fun hasToken(): Boolean = githubToken.isNotBlank()
+}
+
+data class ApkBuildRequest(
+    val isoUri: String,
+    val isoMetadata: IsoMetadata,
+    val gameName: String,
+    val packageName: String,
+    val customIconUri: String? = null,
+    val targetAbis: Set<EmulatorAbi>,
+    val signingMode: ApkSigningMode = ApkSigningMode.EPHEMERAL_RELEASE,
+    val remoteConfig: RemoteBuildConfig = RemoteBuildConfig()
+)
+
+enum class BuildStageId {
+    PREPARING_ISO,
+    PREPARING_BUILD_INPUTS,
+    COMPILING_RESOURCES,
+    COMPILING_DEX,
+    INTEGRATING_NATIVE_LIBRARIES,
+    ASSEMBLING_APK,
+    ALIGNING_APK,
+    SIGNING_APK,
+    DOWNLOADING_APK,
+    VERIFYING_APK
+}
+
+enum class BuildErrorCode {
+    INVALID_ISO,
+    MISSING_ANDROID_SDK,
+    MISSING_AAPT2,
+    MISSING_D8,
+    MISSING_ZIPALIGN,
+    MISSING_APKSIGNER,
+    GRADLE_EXECUTION_FAILURE,
+    MISSING_NATIVE_LIBRARIES,
+    SIGNING_FAILURE,
+    ARTIFACT_DOWNLOAD_FAILURE,
+    APK_VERIFICATION_FAILURE,
+    BACKEND_NOT_CONFIGURED
+}
+
+enum class StepStatus {
+    PENDING,
+    RUNNING,
+    PASSED,
+    FAILED,
+    BLOCKED
+}
+
+data class BuildStageProgress(
+    val id: BuildStageId,
+    val title: String,
+    val description: String,
+    val status: StepStatus = StepStatus.PENDING,
+    val detailMessage: String? = null
+)
+
+data class VerifiedApkReport(
+    val outputApkPath: String,
+    val additionalApkPaths: List<String> = emptyList(),
+    val apkSizeBytes: Long,
+    val verifiedAbis: List<EmulatorAbi>,
+    val packageName: String,
+    val isRemoteBuild: Boolean,
+    val remoteRunUrl: String? = null,
+    val signatureVerified: Boolean,
+    val alignmentVerified: Boolean,
+    val signingMode: ApkSigningMode,
+    val certificateSha256: String? = null,
+    val engineIntegrationSummary: String,
+    val standaloneIsoLimitation: String
+)
+
+sealed class ApkBuildOutcome {
+    data object Idle : ApkBuildOutcome()
+    data class InProgress(
+        val overallProgress: Float,
+        val activeStage: BuildStageId,
+        val statusNote: String? = null
+    ) : ApkBuildOutcome()
+
+    data class Failed(
+        val failedStage: BuildStageId,
+        val errorCode: BuildErrorCode,
+        val reason: String,
+        val remediation: String
+    ) : ApkBuildOutcome()
+
+    data class Succeeded(
+        val report: VerifiedApkReport
+    ) : ApkBuildOutcome()
 }`,
     },
   ];

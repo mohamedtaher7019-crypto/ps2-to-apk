@@ -17,10 +17,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,13 +47,17 @@ import com.ps2apkbuilder.app.runtime.PlayGameActivity
 import com.ps2apkbuilder.app.ui.model.BuilderUiState
 import com.ps2apkbuilder.emulator.api.EngineStatus
 import com.ps2apkbuilder.packager.ApkBuildOutcome
+import com.ps2apkbuilder.packager.ApkSigningMode
 import com.ps2apkbuilder.packager.StepStatus
 
 @Composable
 fun BuildPipelineScreen(
     uiState: BuilderUiState,
+    hasRemoteToken: Boolean,
+    signingMode: ApkSigningMode,
     onRunBuildClick: () -> Unit,
     onResetBuildClick: () -> Unit,
+    onOpenBackendSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -65,6 +72,7 @@ fun BuildPipelineScreen(
             passedCount.toFloat() / uiState.buildStages.size.coerceAtLeast(1)
         }
     }
+    val progressPercent = (progressValue * 100f).toInt().coerceIn(0, 100)
 
     Column(
         modifier = modifier
@@ -78,6 +86,44 @@ fun BuildPipelineScreen(
             style = MaterialTheme.typography.headlineSmall
         )
 
+        // Remote Gradle Backend Status Banner
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (hasRemoteToken) Color(0xFF1D4ED8) else MaterialTheme.colorScheme.outline
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (hasRemoteToken) Icons.Outlined.CloudDone else Icons.Outlined.CloudQueue,
+                    contentDescription = null,
+                    tint = if (hasRemoteToken) Color(0xFF3B82F6) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (hasRemoteToken) strings.backendConnectedBadge else strings.backendMissingTokenBadge,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (!hasRemoteToken) {
+                    OutlinedButton(onClick = onOpenBackendSettings) {
+                        Text(strings.openBackendSettingsBtn)
+                    }
+                }
+            }
+        }
+
+        // Target Summary Card
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -89,10 +135,24 @@ fun BuildPipelineScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = uiState.gameName.ifBlank { strings.noGameTitle },
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = uiState.gameName.ifBlank { strings.noGameTitle },
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$progressPercent%",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
                         text = uiState.packageName,
@@ -101,9 +161,18 @@ fun BuildPipelineScreen(
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
-                        text = "${strings.abisPrefix}: ${uiState.targetAbis.joinToString(", ") { it.abiName }}",
+                        text = "${strings.abisPrefix}: ${uiState.targetAbis.joinToString(", ") { it.abiName }} · ${strings.signingModePrefix}: ${signingMode.workflowValue}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                val activeNote = (uiState.buildOutcome as? ApkBuildOutcome.InProgress)?.statusNote
+                if (!activeNote.isNullOrBlank()) {
+                    Text(
+                        text = activeNote,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 
@@ -191,6 +260,14 @@ fun BuildPipelineScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.error
                     )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = "${strings.errorCodePrefix}: ${uiState.buildOutcome.errorCode.name}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Text(
                         text = uiState.buildOutcome.reason,
                         style = MaterialTheme.typography.bodyMedium,
@@ -205,13 +282,100 @@ fun BuildPipelineScreen(
             }
         }
 
+        if (uiState.buildOutcome is ApkBuildOutcome.Succeeded) {
+            val report = uiState.buildOutcome.report
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF0F2419),
+                border = BorderStroke(1.dp, Color(0xFF22C55E))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.VerifiedUser,
+                            contentDescription = null,
+                            tint = Color(0xFF22C55E),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = strings.apkVerifiedTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color(0xFF4ADE80)
+                        )
+                    }
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = "${strings.outputApkPathLabel}: ${report.outputApkPath}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFE2E8F0)
+                        )
+                        if (report.additionalApkPaths.isNotEmpty()) {
+                            report.additionalApkPaths.forEach { extra ->
+                                Text(
+                                    text = "+ $extra",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFFCBD5E1)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${strings.apkSizeLabel}: ${report.apkSizeBytes} ${strings.bytesUnit} (${String.format("%.2f MB", report.apkSizeBytes / (1024.0 * 1024.0))})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Text(
+                            text = "${strings.verifiedAbisLabel}: ${report.verifiedAbis.joinToString { it.abiName }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        if (!report.certificateSha256.isNullOrBlank()) {
+                            Text(
+                                text = "${strings.certSha256Label}: ${report.certificateSha256}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        if (!report.remoteRunUrl.isNullOrBlank()) {
+                            Text(
+                                text = "${strings.remoteRunUrlLabel}: ${report.remoteRunUrl}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF60A5FA)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "${strings.standaloneLimitationTitle}: ${report.standaloneIsoLimitation}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFDE68A)
+                    )
+                }
+            }
+        }
+
+        val isBuilding = uiState.buildOutcome is ApkBuildOutcome.InProgress
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Button(
                 onClick = onRunBuildClick,
-                enabled = uiState.canStartBuild && uiState.buildOutcome !is ApkBuildOutcome.InProgress,
+                enabled = uiState.canStartBuild && !isBuilding,
                 modifier = Modifier
                     .weight(1f)
                     .height(50.dp),
@@ -219,11 +383,12 @@ fun BuildPipelineScreen(
             ) {
                 Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(strings.runBuildBtn)
+                Text(if (isBuilding) strings.buildingBtn else strings.runBuildBtn)
             }
 
             OutlinedButton(
                 onClick = onResetBuildClick,
+                enabled = !isBuilding,
                 modifier = Modifier.height(50.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {

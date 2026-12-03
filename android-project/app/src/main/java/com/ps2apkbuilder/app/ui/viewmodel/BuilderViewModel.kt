@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.ps2apkbuilder.app.i18n.appStringsFor
+import com.ps2apkbuilder.app.packager.RemoteGitHubActionsBackend
 import com.ps2apkbuilder.app.settings.AppLanguage
 import com.ps2apkbuilder.app.settings.AppThemeMode
 import com.ps2apkbuilder.app.settings.SettingsRepository
@@ -20,11 +21,17 @@ import com.ps2apkbuilder.emulator.api.IsoHeaderInspector
 import com.ps2apkbuilder.emulator.api.IsoMetadata
 import com.ps2apkbuilder.emulator.api.Ps2EmulatorEngine
 import com.ps2apkbuilder.emulator.ndk.NativePs2EngineAdapter
+import com.ps2apkbuilder.packager.ApkBuildBackend
 import com.ps2apkbuilder.packager.ApkBuildOutcome
 import com.ps2apkbuilder.packager.ApkBuildPipeline
 import com.ps2apkbuilder.packager.ApkBuildRequest
+import com.ps2apkbuilder.packager.ApkSigningMode
+import com.ps2apkbuilder.packager.BackendEvent
 import com.ps2apkbuilder.packager.ManifestTemplateGenerator
+import com.ps2apkbuilder.packager.RemoteBuildConfig
+import com.ps2apkbuilder.packager.UnconfiguredBuildBackend
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -58,9 +65,25 @@ class BuilderViewModel(
     private val emulatorEngine: Ps2EmulatorEngine = nativeAdapter
     val compiledTargetAbi: String = nativeAdapter.compiledAbiName()
 
+    private val remoteBackend = RemoteGitHubActionsBackend(application)
+    private val unconfiguredBackend = UnconfiguredBuildBackend()
+
+    private val routingBackend = object : ApkBuildBackend {
+        override val isRemoteBackend: Boolean = true
+        override val backendDisplayName: String = remoteBackend.backendDisplayName
+
+        override fun buildAndVerifyApk(request: ApkBuildRequest): Flow<BackendEvent> =
+            if (request.remoteConfig.hasToken()) {
+                remoteBackend.buildAndVerifyApk(request)
+            } else {
+                unconfiguredBackend.buildAndVerifyApk(request)
+            }
+    }
+
     private val buildPipeline = ApkBuildPipeline(
         emulatorEngine = emulatorEngine,
-        verifyIsoReadable = { uri -> inspectIsoUri(uri) }
+        verifyIsoReadable = { uriStr -> inspectIsoUri(Uri.parse(uriStr)) },
+        buildBackend = routingBackend
     )
 
     private val _uiState = MutableStateFlow(
@@ -94,6 +117,75 @@ class BuilderViewModel(
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {
             settingsRepository.setThemeMode(mode)
+        }
+    }
+
+    fun saveRemoteBackendSettings(owner: String, repo: String, branch: String, token: String?) {
+        viewModelScope.launch {
+            settingsRepository.setRemoteRepository(owner, repo, branch)
+            if (token != null) {
+                settingsRepository.setGithubToken(token)
+            }
+            _uiState.update {
+                it.copy(
+                    backendConnectionMessage = "Saved remote backend settings.",
+                    backendConnectionIsError = false
+                )
+            }
+        }
+    }
+
+    fun clearGithubToken() {
+        viewModelScope.launch {
+            settingsRepository.setGithubToken("")
+            _uiState.update {
+                it.copy(
+                    backendConnectionMessage = "Cleared GitHub token from device storage.",
+                    backendConnectionIsError = false
+                )
+            }
+        }
+    }
+
+    fun setSigningMode(mode: ApkSigningMode) {
+        viewModelScope.launch {
+            settingsRepository.setSigningMode(mode)
+        }
+    }
+
+    fun testRemoteBackendConnection(owner: String, repo: String, branch: String, token: String) {
+        val config = RemoteBuildConfig(
+            owner = owner.trim(),
+            repo = repo.trim(),
+            branch = branch.trim(),
+            githubToken = token.trim()
+        )
+        _uiState.update {
+            it.copy(
+                isTestingBackend = true,
+                backendConnectionMessage = null,
+                backendConnectionIsError = false
+            )
+        }
+        viewModelScope.launch {
+            val result = remoteBackend.testConnection(config)
+            result.onSuccess { summary ->
+                _uiState.update {
+                    it.copy(
+                        isTestingBackend = false,
+                        backendConnectionMessage = summary,
+                        backendConnectionIsError = false
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTestingBackend = false,
+                        backendConnectionMessage = err.message ?: "Connection failed.",
+                        backendConnectionIsError = true
+                    )
+                }
+            }
         }
     }
 
@@ -229,7 +321,6 @@ class BuilderViewModel(
             val resolvedName = displayName ?: doc?.name ?: uri.lastPathSegment ?: "unknown.iso"
             val resolvedPath = resolveDisplayPath(uri, resolvedName)
 
-            // Prefer seekable ParcelFileDescriptor so >1GB / >8.5GB ISOs inspect in O(1) memory
             val pfd = try {
                 resolver.openFileDescriptor(uri, "r")
             } catch (_: FileNotFoundException) {
@@ -322,14 +413,17 @@ class BuilderViewModel(
         val state = _uiState.value
         val isoUri = state.selectedIsoUri ?: return
         val metadata = state.selectedIsoMetadata ?: return
+        val currentSettings = userSettings.value
 
         val request = ApkBuildRequest(
-            isoUri = isoUri,
+            isoUri = isoUri.toString(),
             isoMetadata = metadata,
             gameName = state.gameName,
             packageName = state.packageName,
-            customIconUri = state.customIconUri,
-            targetAbis = state.targetAbis
+            customIconUri = state.customIconUri?.toString(),
+            targetAbis = state.targetAbis,
+            signingMode = currentSettings.signingMode,
+            remoteConfig = currentSettings.toRemoteBuildConfig()
         )
 
         viewModelScope.launch {

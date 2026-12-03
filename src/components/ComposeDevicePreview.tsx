@@ -263,7 +263,12 @@ export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
 
             {activeTab === 'build' && (
               <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-[#F8FAFC]">{t.buildTitle}</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-[#F8FAFC]">{t.buildTitle}</h3>
+                  <span dir="ltr" className="font-mono text-[11px] text-[#60A5FA]">
+                    {buildState.progress}%
+                  </span>
+                </div>
 
                 <div className="space-y-2 rounded-xl border border-[#1E293B] bg-[#111827] p-3">
                   <div className="truncate text-xs font-semibold text-[#F8FAFC]">
@@ -272,10 +277,19 @@ export const ComposeDevicePreview: React.FC<ComposeDevicePreviewProps> = ({
                   <div dir="ltr" className="truncate text-start font-mono text-[11px] text-[#94A3B8]">
                     {packageName.trim() || 'com.ps2game.unset'}
                   </div>
+                  {buildState.statusNote && (
+                    <div className="truncate text-[10px] text-[#60A5FA]">
+                      {buildState.statusNote}
+                    </div>
+                  )}
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1E293B]">
                     <div
                       className={`h-full transition-all duration-200 ${
-                        buildState.failureSummary ? 'bg-[#EF4444]' : 'bg-[#3B82F6]'
+                        buildState.failureSummary
+                          ? 'bg-[#EF4444]'
+                          : buildState.verifiedReport
+                          ? 'bg-[#22C55E]'
+                          : 'bg-[#3B82F6]'
                       }`}
                       style={{ width: `${buildState.progress}%` }}
                     />

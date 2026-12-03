@@ -5,6 +5,39 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      game_name:
+        description: 'Android application display label'
+        required: false
+        default: 'PS2 APK Builder'
+        type: string
+      application_id:
+        description: 'Android applicationId (reverse-domain)'
+        required: false
+        default: 'com.ps2apkbuilder.app'
+        type: string
+      target_abi:
+        description: 'Target ABI (both, arm64-v8a, or armeabi-v7a)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - arm64-v8a
+          - armeabi-v7a
+      iso_boot_target:
+        description: 'Validated PS2 disc serial / BOOT2 identifier'
+        required: false
+        default: ''
+        type: string
+      signing_mode:
+        description: 'APK signing mode (ephemeral-release or debug)'
+        required: false
+        default: 'ephemeral-release'
+        type: choice
+        options:
+          - ephemeral-release
+          - debug
 
 env:
   ANDROID_COMPILE_SDK: '35'
@@ -207,6 +240,7 @@ jobs:
   build_arm64:
     name: Build Android ARM64 (arm64-v8a)
     needs: preflight
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_abi == 'both' || inputs.target_abi == 'arm64-v8a' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -343,12 +377,38 @@ jobs:
       - name: Build ARM64 Release APK (:app:assembleArm64Release)
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_GAME_NAME: ${{ inputs.game_name }}
+          INPUT_APP_ID: ${{ inputs.application_id }}
+          INPUT_TARGET_ABI: ${{ inputs.target_abi }}
+          INPUT_ISO_BOOT_TARGET: ${{ inputs.iso_boot_target }}
         run: |
           set -euo pipefail
           LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
+          GRADLE_ARGS=("-PplayNdkVersion=${{ env.ANDROID_NDK_VERSION }}")
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SAFE_APP_ID="${INPUT_APP_ID:-com.ps2apkbuilder.app}"
+            if ! [[ "$SAFE_APP_ID" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]]; then
+              echo "ERROR: Invalid application_id input '$SAFE_APP_ID'" | tee -a "$LOG_FILE"
+              exit 1
+            fi
+            EXACT_ID="false"
+            if [ "${INPUT_TARGET_ABI:-both}" = "arm64-v8a" ]; then
+              EXACT_ID="true"
+            fi
+            GRADLE_ARGS+=("-Pps2AppId=$SAFE_APP_ID" "-Pps2ExactAppId=$EXACT_ID")
+            if [ -n "${INPUT_GAME_NAME:-}" ]; then
+              GRADLE_ARGS+=("-Pps2GameName=$INPUT_GAME_NAME")
+            fi
+            if [ -n "${INPUT_ISO_BOOT_TARGET:-}" ]; then
+              GRADLE_ARGS+=("-Pps2IsoBootTarget=$INPUT_ISO_BOOT_TARGET")
+            fi
+          fi
+
           echo "--- Running :app:assembleArm64Release ---" | tee -a "$LOG_FILE"
           gradle :app:assembleArm64Release \
-            -PplayNdkVersion="${{ env.ANDROID_NDK_VERSION }}" \
+            "${GRADLE_ARGS[@]}" \
             --no-daemon \
             --stacktrace \
             --info 2>&1 | tee -a "$LOG_FILE"
@@ -358,6 +418,10 @@ jobs:
         if: success()
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_APP_ID: ${{ inputs.application_id }}
+          INPUT_TARGET_ABI: ${{ inputs.target_abi }}
+          INPUT_SIGNING_MODE: ${{ inputs.signing_mode }}
         run: |
           set -euo pipefail
           LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-arm64-v8a.log"
@@ -372,17 +436,23 @@ jobs:
 
           KEYSTORE_PATH="/tmp/ps2-ci-release-arm64.p12"
           KEY_PASS="$(openssl rand -hex 24)"
+          SIGN_ALIAS="ps2apkbuilder"
+          SIGN_DNAME="CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US"
+          if [ "${INPUT_SIGNING_MODE:-ephemeral-release}" = "debug" ]; then
+            SIGN_ALIAS="androiddebugkey"
+            SIGN_DNAME="CN=Android Debug, O=Android, C=US"
+          fi
           rm -f "$KEYSTORE_PATH"
           keytool -genkeypair -v \
             -storetype PKCS12 \
             -keystore "$KEYSTORE_PATH" \
             -storepass "$KEY_PASS" \
             -keypass "$KEY_PASS" \
-            -alias ps2apkbuilder \
+            -alias "$SIGN_ALIAS" \
             -keyalg RSA \
             -keysize 2048 \
             -validity 3650 \
-            -dname "CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US" >> "$LOG_FILE" 2>&1
+            -dname "$SIGN_DNAME" >> "$LOG_FILE" 2>&1
 
           ALIGNED_APK="/tmp/ps2-apk-builder-arm64-v8a-aligned.apk"
           FINAL_APK="${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-arm64-v8a.apk"
@@ -398,7 +468,7 @@ jobs:
           "$BUILD_TOOLS_DIR/apksigner" sign \
             --ks "$KEYSTORE_PATH" \
             --ks-pass "pass:$KEY_PASS" \
-            --ks-key-alias ps2apkbuilder \
+            --ks-key-alias "$SIGN_ALIAS" \
             --key-pass "pass:$KEY_PASS" \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
@@ -413,8 +483,17 @@ jobs:
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > /tmp/arm64-badging.txt
           cat /tmp/arm64-badging.txt | tee -a "$LOG_FILE"
 
-          if ! grep -q "package: name='com.ps2apkbuilder.app.arm64'" /tmp/arm64-badging.txt; then
-            echo "ERROR: Missing expected package name 'com.ps2apkbuilder.app.arm64' in aapt2 badging output" | tee -a "$LOG_FILE"
+          EXPECTED_PKG="com.ps2apkbuilder.app.arm64"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${INPUT_APP_ID:-}" ]; then
+            if [ "${INPUT_TARGET_ABI:-both}" = "arm64-v8a" ]; then
+              EXPECTED_PKG="$INPUT_APP_ID"
+            else
+              EXPECTED_PKG="${INPUT_APP_ID}.arm64"
+            fi
+          fi
+
+          if ! grep -q "package: name='${EXPECTED_PKG}'" /tmp/arm64-badging.txt; then
+            echo "ERROR: Missing expected package name '${EXPECTED_PKG}' in aapt2 badging output" | tee -a "$LOG_FILE"
             exit 1
           fi
           if ! grep -q "native-code: 'arm64-v8a'" /tmp/arm64-badging.txt; then
@@ -571,6 +650,7 @@ jobs:
   build_arm32:
     name: Build Android ARM32 (armeabi-v7a)
     needs: preflight
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_abi == 'both' || inputs.target_abi == 'armeabi-v7a' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -707,12 +787,38 @@ jobs:
       - name: Build ARM32 Release APK (:app:assembleArm32Release)
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_GAME_NAME: ${{ inputs.game_name }}
+          INPUT_APP_ID: ${{ inputs.application_id }}
+          INPUT_TARGET_ABI: ${{ inputs.target_abi }}
+          INPUT_ISO_BOOT_TARGET: ${{ inputs.iso_boot_target }}
         run: |
           set -euo pipefail
           LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
+          GRADLE_ARGS=("-PplayNdkVersion=${{ env.ANDROID_NDK_VERSION }}")
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SAFE_APP_ID="${INPUT_APP_ID:-com.ps2apkbuilder.app}"
+            if ! [[ "$SAFE_APP_ID" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]]; then
+              echo "ERROR: Invalid application_id input '$SAFE_APP_ID'" | tee -a "$LOG_FILE"
+              exit 1
+            fi
+            EXACT_ID="false"
+            if [ "${INPUT_TARGET_ABI:-both}" = "armeabi-v7a" ]; then
+              EXACT_ID="true"
+            fi
+            GRADLE_ARGS+=("-Pps2AppId=$SAFE_APP_ID" "-Pps2ExactAppId=$EXACT_ID")
+            if [ -n "${INPUT_GAME_NAME:-}" ]; then
+              GRADLE_ARGS+=("-Pps2GameName=$INPUT_GAME_NAME")
+            fi
+            if [ -n "${INPUT_ISO_BOOT_TARGET:-}" ]; then
+              GRADLE_ARGS+=("-Pps2IsoBootTarget=$INPUT_ISO_BOOT_TARGET")
+            fi
+          fi
+
           echo "--- Running :app:assembleArm32Release ---" | tee -a "$LOG_FILE"
           gradle :app:assembleArm32Release \
-            -PplayNdkVersion="${{ env.ANDROID_NDK_VERSION }}" \
+            "${GRADLE_ARGS[@]}" \
             --no-daemon \
             --stacktrace \
             --info 2>&1 | tee -a "$LOG_FILE"
@@ -722,6 +828,10 @@ jobs:
         if: success()
         shell: bash
         working-directory: android-project
+        env:
+          INPUT_APP_ID: ${{ inputs.application_id }}
+          INPUT_TARGET_ABI: ${{ inputs.target_abi }}
+          INPUT_SIGNING_MODE: ${{ inputs.signing_mode }}
         run: |
           set -euo pipefail
           LOG_FILE="${GITHUB_WORKSPACE}/build-logs/build-armeabi-v7a.log"
@@ -736,17 +846,23 @@ jobs:
 
           KEYSTORE_PATH="/tmp/ps2-ci-release-arm32.p12"
           KEY_PASS="$(openssl rand -hex 24)"
+          SIGN_ALIAS="ps2apkbuilder"
+          SIGN_DNAME="CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US"
+          if [ "${INPUT_SIGNING_MODE:-ephemeral-release}" = "debug" ]; then
+            SIGN_ALIAS="androiddebugkey"
+            SIGN_DNAME="CN=Android Debug, O=Android, C=US"
+          fi
           rm -f "$KEYSTORE_PATH"
           keytool -genkeypair -v \
             -storetype PKCS12 \
             -keystore "$KEYSTORE_PATH" \
             -storepass "$KEY_PASS" \
             -keypass "$KEY_PASS" \
-            -alias ps2apkbuilder \
+            -alias "$SIGN_ALIAS" \
             -keyalg RSA \
             -keysize 2048 \
             -validity 3650 \
-            -dname "CN=PS2 APK Builder CI, O=PS2APKBuilder, C=US" >> "$LOG_FILE" 2>&1
+            -dname "$SIGN_DNAME" >> "$LOG_FILE" 2>&1
 
           ALIGNED_APK="/tmp/ps2-apk-builder-armeabi-v7a-aligned.apk"
           FINAL_APK="${GITHUB_WORKSPACE}/android-project/dist/ps2-apk-builder-armeabi-v7a.apk"
@@ -762,7 +878,7 @@ jobs:
           "$BUILD_TOOLS_DIR/apksigner" sign \
             --ks "$KEYSTORE_PATH" \
             --ks-pass "pass:$KEY_PASS" \
-            --ks-key-alias ps2apkbuilder \
+            --ks-key-alias "$SIGN_ALIAS" \
             --key-pass "pass:$KEY_PASS" \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
@@ -777,8 +893,17 @@ jobs:
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" > /tmp/arm32-badging.txt
           cat /tmp/arm32-badging.txt | tee -a "$LOG_FILE"
 
-          if ! grep -q "package: name='com.ps2apkbuilder.app.arm32'" /tmp/arm32-badging.txt; then
-            echo "ERROR: Missing expected package name 'com.ps2apkbuilder.app.arm32' in aapt2 badging output" | tee -a "$LOG_FILE"
+          EXPECTED_PKG="com.ps2apkbuilder.app.arm32"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${INPUT_APP_ID:-}" ]; then
+            if [ "${INPUT_TARGET_ABI:-both}" = "armeabi-v7a" ]; then
+              EXPECTED_PKG="$INPUT_APP_ID"
+            else
+              EXPECTED_PKG="${INPUT_APP_ID}.arm32"
+            fi
+          fi
+
+          if ! grep -q "package: name='${EXPECTED_PKG}'" /tmp/arm32-badging.txt; then
+            echo "ERROR: Missing expected package name '${EXPECTED_PKG}' in aapt2 badging output" | tee -a "$LOG_FILE"
             exit 1
           fi
           if ! grep -q "native-code: 'armeabi-v7a'" /tmp/arm32-badging.txt; then

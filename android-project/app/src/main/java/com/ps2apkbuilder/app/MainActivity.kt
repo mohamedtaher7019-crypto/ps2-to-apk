@@ -217,8 +217,11 @@ class MainActivity : ComponentActivity() {
                             )
                             BuilderTab.BUILD -> BuildPipelineScreen(
                                 uiState = uiState,
+                                hasRemoteToken = userSettings.githubToken.isNotBlank(),
+                                signingMode = userSettings.signingMode,
                                 onRunBuildClick = viewModel::startBuild,
                                 onResetBuildClick = viewModel::resetBuildStatus,
+                                onOpenBackendSettings = { activeTab = BuilderTab.SETTINGS },
                                 modifier = Modifier.padding(innerPadding)
                             )
                             BuilderTab.ENGINE -> EngineArchitectureScreen(
@@ -228,10 +231,15 @@ class MainActivity : ComponentActivity() {
                             )
                             BuilderTab.SETTINGS -> SettingsScreen(
                                 userSettings = userSettings,
+                                uiState = uiState,
                                 engineStatus = uiState.engineStatus,
                                 compiledTargetAbi = viewModel.compiledTargetAbi,
                                 onLanguageSelected = viewModel::setLanguage,
                                 onThemeModeSelected = viewModel::setThemeMode,
+                                onSaveRemoteBackend = viewModel::saveRemoteBackendSettings,
+                                onClearGithubToken = viewModel::clearGithubToken,
+                                onSigningModeSelected = viewModel::setSigningMode,
+                                onTestConnection = viewModel::testRemoteBackendConnection,
                                 modifier = Modifier.padding(innerPadding)
                             )
                         }

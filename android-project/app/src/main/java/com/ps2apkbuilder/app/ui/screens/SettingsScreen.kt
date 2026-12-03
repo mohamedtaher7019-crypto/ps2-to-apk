@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Info
@@ -24,20 +25,28 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ps2apkbuilder.app.BuildConfig
@@ -45,18 +54,30 @@ import com.ps2apkbuilder.app.i18n.LocalAppStrings
 import com.ps2apkbuilder.app.settings.AppLanguage
 import com.ps2apkbuilder.app.settings.AppThemeMode
 import com.ps2apkbuilder.app.settings.UserSettings
+import com.ps2apkbuilder.app.ui.model.BuilderUiState
 import com.ps2apkbuilder.emulator.api.EngineStatus
+import com.ps2apkbuilder.packager.ApkSigningMode
 
 @Composable
 fun SettingsScreen(
     userSettings: UserSettings,
+    uiState: BuilderUiState,
     engineStatus: EngineStatus?,
     compiledTargetAbi: String,
     onLanguageSelected: (AppLanguage) -> Unit,
     onThemeModeSelected: (AppThemeMode) -> Unit,
+    onSaveRemoteBackend: (owner: String, repo: String, branch: String, token: String?) -> Unit,
+    onClearGithubToken: () -> Unit,
+    onSigningModeSelected: (ApkSigningMode) -> Unit,
+    onTestConnection: (owner: String, repo: String, branch: String, token: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+
+    var ownerInput by remember(userSettings.remoteOwner) { mutableStateOf(userSettings.remoteOwner) }
+    var repoInput by remember(userSettings.remoteRepo) { mutableStateOf(userSettings.remoteRepo) }
+    var branchInput by remember(userSettings.remoteBranch) { mutableStateOf(userSettings.remoteBranch) }
+    var tokenInput by remember(userSettings.githubToken) { mutableStateOf(userSettings.githubToken) }
 
     Column(
         modifier = modifier
@@ -78,7 +99,118 @@ fun SettingsScreen(
             )
         }
 
-        // 1. Language Selection
+        // 1. Remote Gradle Build Backend (GitHub Actions)
+        SettingsSectionCard(
+            icon = Icons.Outlined.Build,
+            title = strings.backendSectionTitle,
+            subtitle = strings.backendSectionDesc
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = ownerInput,
+                        onValueChange = { ownerInput = it },
+                        label = { Text(strings.remoteOwnerLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text(strings.remoteRepoLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = branchInput,
+                        onValueChange = { branchInput = it },
+                        label = { Text(strings.remoteBranchLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text(strings.githubTokenLabel) },
+                        placeholder = { Text(strings.githubTokenPlaceholder) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Text(
+                    text = strings.signingModeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                SettingsOptionRow(
+                    title = strings.signingModeReleaseTitle,
+                    subtitle = strings.signingModeReleaseDesc,
+                    selected = userSettings.signingMode == ApkSigningMode.EPHEMERAL_RELEASE,
+                    onClick = { onSigningModeSelected(ApkSigningMode.EPHEMERAL_RELEASE) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                SettingsOptionRow(
+                    title = strings.signingModeDebugTitle,
+                    subtitle = strings.signingModeDebugDesc,
+                    selected = userSettings.signingMode == ApkSigningMode.DEBUG,
+                    onClick = { onSigningModeSelected(ApkSigningMode.DEBUG) }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onSaveRemoteBackend(ownerInput, repoInput, branchInput, tokenInput)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(strings.saveBackendBtn)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onTestConnection(ownerInput, repoInput, branchInput, tokenInput)
+                        },
+                        enabled = !uiState.isTestingBackend && tokenInput.isNotBlank()
+                    ) {
+                        Text(
+                            if (uiState.isTestingBackend) strings.testingConnectionBtn
+                            else strings.testConnectionBtn
+                        )
+                    }
+                }
+
+                if (userSettings.githubToken.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            tokenInput = ""
+                            onClearGithubToken()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.clearTokenBtn)
+                    }
+                }
+
+                if (!uiState.backendConnectionMessage.isNullOrBlank()) {
+                    Text(
+                        text = uiState.backendConnectionMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (uiState.backendConnectionIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            Color(0xFF22C55E)
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2. Language Selection
         SettingsSectionCard(
             icon = Icons.Outlined.Language,
             title = strings.languageSectionTitle,
@@ -99,7 +231,7 @@ fun SettingsScreen(
             )
         }
 
-        // 2. Appearance Selection
+        // 3. Appearance Selection
         SettingsSectionCard(
             icon = Icons.Outlined.Palette,
             title = strings.appearanceSectionTitle,
@@ -130,7 +262,7 @@ fun SettingsScreen(
             )
         }
 
-        // 3. About
+        // 4. About
         SettingsSectionCard(
             icon = Icons.Outlined.Info,
             title = strings.aboutSectionTitle,
@@ -161,7 +293,7 @@ fun SettingsScreen(
             )
         }
 
-        // 4. System Information
+        // 5. System Information
         SettingsSectionCard(
             icon = Icons.Outlined.Memory,
             title = strings.systemInfoSectionTitle,

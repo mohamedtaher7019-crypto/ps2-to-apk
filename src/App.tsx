@@ -13,7 +13,10 @@ import {
 import {
   BuildPipelineState,
   createInitialStages,
-  runHonestBuildVerification,
+  DEFAULT_REMOTE_BACKEND_CONFIG,
+  RemoteBackendConfig,
+  runRealBuildPipeline,
+  testGitHubBackendConnection,
 } from './utils/buildPipeline';
 import { AppLanguage, TRANSLATIONS } from './utils/i18n';
 import { ConfigWorkspace } from './components/ConfigWorkspace';
@@ -49,13 +52,25 @@ export default function App() {
   const [iconFile, setIconFile] = useState<File | null>(null);
   const [iconPreviewUrl, setIconPreviewUrl] = useState<string | null>(null);
 
+  // Memory-only remote build configuration (PAT is never stored in localStorage/sessionStorage)
+  const [remoteConfig, setRemoteConfig] = useState<RemoteBackendConfig>(
+    DEFAULT_REMOTE_BACKEND_CONFIG
+  );
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
   const [isExporting, setIsExporting] = useState(false);
   const [buildState, setBuildState] = useState<BuildPipelineState>({
     isRunning: false,
     progress: 0,
+    statusNote: null,
     stages: createInitialStages(),
     generatedManifestXml: null,
     failureSummary: null,
+    verifiedReport: null,
   });
 
   const isoInputRef = useRef<HTMLInputElement>(null);
@@ -72,6 +87,26 @@ export default function App() {
       }),
     [gameName, packageName, targetAbis]
   );
+
+  const resetBuildOutputs = () => {
+    setBuildState((prev) => {
+      if (prev.verifiedReport) {
+        URL.revokeObjectURL(prev.verifiedReport.primaryApk.downloadUrl);
+        prev.verifiedReport.additionalApks.forEach((a) =>
+          URL.revokeObjectURL(a.downloadUrl)
+        );
+      }
+      return {
+        isRunning: false,
+        progress: 0,
+        statusNote: null,
+        stages: createInitialStages(),
+        generatedManifestXml: null,
+        failureSummary: null,
+        verifiedReport: null,
+      };
+    });
+  };
 
   const handleIsoFilePicked = async (file: File) => {
     setIsInspectingIso(true);
@@ -92,13 +127,7 @@ export default function App() {
           prev === 'com.ps2game.' || !prev.trim() ? suggested.packageName : prev
         );
       }
-      setBuildState({
-        isRunning: false,
-        progress: 0,
-        stages: createInitialStages(),
-        generatedManifestXml: null,
-        failureSummary: null,
-      });
+      resetBuildOutputs();
     } catch (err) {
       setIsoFile(null);
       setIso(null);
@@ -114,13 +143,7 @@ export default function App() {
     setIsoFile(null);
     setIso(null);
     setIsoError(null);
-    setBuildState({
-      isRunning: false,
-      progress: 0,
-      stages: createInitialStages(),
-      generatedManifestXml: null,
-      failureSummary: null,
-    });
+    resetBuildOutputs();
   };
 
   const handleIconFilePicked = (file: File) => {
@@ -145,10 +168,22 @@ export default function App() {
     );
   };
 
+  const handleTestConnection = async () => {
+    setIsTestingConnection(true);
+    setConnectionStatus(null);
+    try {
+      const result = await testGitHubBackendConnection(remoteConfig);
+      setConnectionStatus(result);
+    } finally {
+      setIsTestingConnection(false);
+    }
+  };
+
   const handleRunBuild = async () => {
     setSection('build');
     setComposeTab('build');
-    await runHonestBuildVerification(
+    resetBuildOutputs();
+    await runRealBuildPipeline(
       {
         isoFile,
         iso,
@@ -156,19 +191,14 @@ export default function App() {
         packageName,
         targetAbis,
         hasCustomIcon: iconFile !== null,
+        remoteConfig,
       },
       setBuildState
     );
   };
 
   const handleResetBuild = () => {
-    setBuildState({
-      isRunning: false,
-      progress: 0,
-      stages: createInitialStages(),
-      generatedManifestXml: null,
-      failureSummary: null,
-    });
+    resetBuildOutputs();
   };
 
   const handleExportProjectZip = async () => {
@@ -387,6 +417,11 @@ export default function App() {
                 gameName={gameName}
                 packageName={packageName}
                 targetAbis={targetAbis}
+                remoteConfig={remoteConfig}
+                connectionStatus={connectionStatus}
+                isTestingConnection={isTestingConnection}
+                onRemoteConfigChange={setRemoteConfig}
+                onTestConnection={handleTestConnection}
                 buildState={buildState}
                 onRunBuild={handleRunBuild}
                 onResetBuild={handleResetBuild}

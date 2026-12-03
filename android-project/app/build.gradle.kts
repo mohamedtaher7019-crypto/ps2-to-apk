@@ -19,17 +19,32 @@ val hasReleaseSigning = releaseStoreFileProp != null &&
     !releaseKeyAliasProp.isNullOrEmpty() &&
     !releaseKeyPasswordProp.isNullOrEmpty()
 
+val ps2PackageRegex = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
+val ps2AppIdProp = (project.findProperty("ps2AppId") as? String)
+    ?.trim()
+    ?.takeIf { ps2PackageRegex.matches(it) }
+    ?: "com.ps2apkbuilder.app"
+val ps2ExactAppId = ((project.findProperty("ps2ExactAppId") as? String)?.trim()?.equals("true", ignoreCase = true)) == true
+val ps2GameNameProp = (project.findProperty("ps2GameName") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+val ps2IsoBootTargetProp = (project.findProperty("ps2IsoBootTarget") as? String)
+    ?.trim()
+    .orEmpty()
+
 android {
     namespace = "com.ps2apkbuilder.app"
     compileSdk = 35
     buildToolsVersion = "34.0.0"
 
     defaultConfig {
-        applicationId = "com.ps2apkbuilder.app"
+        applicationId = ps2AppIdProp
         minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        manifestPlaceholders["appLabel"] = ps2GameNameProp ?: "@string/app_name"
+        manifestPlaceholders["isoBootTarget"] = ps2IsoBootTargetProp
     }
 
     signingConfigs {
@@ -50,7 +65,9 @@ android {
     productFlavors {
         create("arm64") {
             dimension = "abi"
-            applicationIdSuffix = ".arm64"
+            if (!ps2ExactAppId) {
+                applicationIdSuffix = ".arm64"
+            }
             versionNameSuffix = "-arm64-v8a"
             ndk {
                 abiFilters += "arm64-v8a"
@@ -58,7 +75,9 @@ android {
         }
         create("arm32") {
             dimension = "abi"
-            applicationIdSuffix = ".arm32"
+            if (!ps2ExactAppId) {
+                applicationIdSuffix = ".arm32"
+            }
             versionNameSuffix = "-armeabi-v7a"
             ndk {
                 abiFilters += "armeabi-v7a"

@@ -42,16 +42,29 @@ data class AppStrings(
     val isoInspectFailedError: String,
     // Build Screen
     val buildHeadline: String,
+    val backendConnectedBadge: String,
+    val backendMissingTokenBadge: String,
     val noGameTitle: String,
     val abisPrefix: String,
+    val signingModePrefix: String,
     val stagePassed: String,
     val stageFailed: String,
     val stageTitle: (BuildStageId, String) -> String,
     val stageDescription: (BuildStageId, String) -> String,
     val buildHaltedPrefix: String,
+    val errorCodePrefix: String,
     val nextStepPrefix: String,
+    val apkVerifiedTitle: String,
+    val outputApkPathLabel: String,
+    val apkSizeLabel: String,
+    val verifiedAbisLabel: String,
+    val certSha256Label: String,
+    val remoteRunUrlLabel: String,
+    val standaloneLimitationTitle: String,
     val runBuildBtn: String,
+    val buildingBtn: String,
     val resetBtn: String,
+    val openBackendSettingsBtn: String,
     val launchIsoReadyBtn: String,
     val launchIsoMissingLibBtn: String,
     // Engine Screen
@@ -73,6 +86,22 @@ data class AppStrings(
     // Settings Screen
     val settingsHeadline: String,
     val settingsSubtitle: String,
+    val backendSectionTitle: String,
+    val backendSectionDesc: String,
+    val remoteOwnerLabel: String,
+    val remoteRepoLabel: String,
+    val remoteBranchLabel: String,
+    val signingModeLabel: String,
+    val signingModeReleaseTitle: String,
+    val signingModeReleaseDesc: String,
+    val signingModeDebugTitle: String,
+    val signingModeDebugDesc: String,
+    val githubTokenLabel: String,
+    val githubTokenPlaceholder: String,
+    val saveBackendBtn: String,
+    val clearTokenBtn: String,
+    val testConnectionBtn: String,
+    val testingConnectionBtn: String,
     val languageSectionTitle: String,
     val languageSectionDesc: String,
     val languageEnglish: String,
@@ -142,16 +171,42 @@ private val EnglishStrings = AppStrings(
     isoIoErrorPrefix = "I/O error reading ISO header",
     isoInspectFailedError = "Failed to inspect selected ISO file.",
     buildHeadline = "APK Build Pipeline",
+    backendConnectedBadge = "Remote Gradle Backend · GitHub Actions",
+    backendMissingTokenBadge = "Backend Token Needed · Configure in Settings",
     noGameTitle = "No Game Title Configured",
     abisPrefix = "ABIs",
+    signingModePrefix = "Signing",
     stagePassed = "Passed",
     stageFailed = "Failed",
-    stageTitle = { _, fallback -> fallback },
+    stageTitle = { id, fallback ->
+        when (id) {
+            BuildStageId.PREPARING_ISO -> "01. Preparing ISO"
+            BuildStageId.PREPARING_BUILD_INPUTS -> "02. Preparing build inputs"
+            BuildStageId.COMPILING_RESOURCES -> "03. Compiling resources"
+            BuildStageId.COMPILING_DEX -> "04. Compiling DEX"
+            BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> "05. Integrating native libraries"
+            BuildStageId.ASSEMBLING_APK -> "06. Assembling APK"
+            BuildStageId.ALIGNING_APK -> "07. Aligning APK"
+            BuildStageId.SIGNING_APK -> "08. Signing APK"
+            BuildStageId.DOWNLOADING_APK -> "09. Downloading APK"
+            BuildStageId.VERIFYING_APK -> "10. Verifying APK"
+        }.ifEmpty { fallback }
+    },
     stageDescription = { _, fallback -> fallback },
     buildHaltedPrefix = "Build Halted at",
+    errorCodePrefix = "Error Code",
     nextStepPrefix = "Next step",
-    runBuildBtn = "Run Verification & Build",
+    apkVerifiedTitle = "Verified Signed APK Ready",
+    outputApkPathLabel = "APK File Path",
+    apkSizeLabel = "Verified Size",
+    verifiedAbisLabel = "Verified ELF ABIs",
+    certSha256Label = "Certificate SHA-256",
+    remoteRunUrlLabel = "GitHub Actions Run",
+    standaloneLimitationTitle = "Storage Scope Note",
+    runBuildBtn = "Build & Sign APK",
+    buildingBtn = "Building APK...",
     resetBtn = "Reset",
+    openBackendSettingsBtn = "Configure Remote Backend",
     launchIsoReadyBtn = "Launch Selected ISO in Play! Runtime",
     launchIsoMissingLibBtn = "Launch ISO Requires Compiled libPlay.so",
     engineHeadline = "Play! Engine & NDK Bridge",
@@ -164,17 +219,33 @@ private val EnglishStrings = AppStrings(
     abiUnsupportedLabel = "UNSUPPORTED",
     rescanLibBtn = "Re-scan libPlay.so",
     moduleDescriptions = mapOf(
-        ":app" to "Jetpack Compose UI, SAF ISO/Icon pickers, Settings/DataStore, PlayGameActivity, and PlayTouchControllerOverlay.",
+        ":app" to "Jetpack Compose UI, SAF ISO/Icon pickers, RemoteGitHubActionsBackend, Settings/DataStore, PlayGameActivity, and PlayTouchControllerOverlay.",
         ":emulator-api" to "Pure Kotlin Ps2EmulatorEngine contract, ABI verification reports, and ISO-9660/SYSTEM.CNF inspector.",
-        ":emulator-ndk-bridge" to "Official Play! JNI classes (Bootable, NativeInterop, InputManager, InputManagerConstants, BootablesInterop, SettingsManager, StatsManager), GameConfig.xml asset, and official root CMakeLists.txt building libPlay.so.",
-        ":apk-packager" to "Wrapper AndroidManifest.xml generator and honest multi-stage APK verification pipeline."
+        ":emulator-ndk-bridge" to "Official Play! JNI classes, GameConfig.xml asset, and official root CMakeLists.txt building libPlay.so.",
+        ":apk-packager" to "10-stage APK build coordinator, ApkArchiveVerifier (ZIP/DEX/ARSC/ELF/signature/zipalign), and manifest validator."
     ),
     defaultGameTitle = "PlayStation 2 Title",
     missingIsoUriError = "No ISO URI was passed to PlayGameActivity.",
     bootIsoFailedError = "Failed to boot ISO with Play! engine.",
     backBtn = "Back",
     settingsHeadline = "Settings",
-    settingsSubtitle = "Language, appearance preferences, and Play! native environment diagnostics.",
+    settingsSubtitle = "Configure remote Gradle APK build backend, language, appearance, and Play! environment diagnostics.",
+    backendSectionTitle = "Remote Gradle Build Backend (GitHub Actions)",
+    backendSectionDesc = "Dispatches the real Gradle + Android SDK 35 + NDK 25.2 + AAPT2/D8/zipalign/apksigner pipeline and downloads the verified APK.",
+    remoteOwnerLabel = "Repository Owner",
+    remoteRepoLabel = "Repository Name",
+    remoteBranchLabel = "Git Branch",
+    signingModeLabel = "APK Signing Profile",
+    signingModeReleaseTitle = "Release Ephemeral Key (v1/v2/v3)",
+    signingModeReleaseDesc = "Generates a temporary per-run PKCS#12 RSA-2048 signing key and removes it immediately after apksigner.",
+    signingModeDebugTitle = "CI Debug Key",
+    signingModeDebugDesc = "Signs with CI androiddebugkey alias for rapid sideload testing.",
+    githubTokenLabel = "GitHub Token (Actions Read/Write)",
+    githubTokenPlaceholder = "github_pat_... or ghp_...",
+    saveBackendBtn = "Save Backend Settings",
+    clearTokenBtn = "Clear Token",
+    testConnectionBtn = "Test Connection",
+    testingConnectionBtn = "Testing...",
     languageSectionTitle = "Language & Layout Direction",
     languageSectionDesc = "Saved automatically across restarts. Arabic enables full right-to-left (RTL) layout.",
     languageEnglish = "English",
@@ -190,7 +261,7 @@ private val EnglishStrings = AppStrings(
     themeSystemTitle = "System Default",
     themeSystemDesc = "Follow Android system dark/light theme setting",
     aboutSectionTitle = "About PS2 APK Builder",
-    aboutAppSummary = "Builds & verifies Android PS2 wrapper configurations around the official open-source Play! emulator engine with built-in HLE BIOS.",
+    aboutAppSummary = "Builds & verifies Android PS2 APKs around the official open-source Play! emulator engine with built-in HLE BIOS.",
     versionLabel = "App Version",
     appIdLabel = "Application ID",
     engineCoreLabel = "Emulator Core",
@@ -244,32 +315,55 @@ private val ArabicStrings = AppStrings(
     isoIoErrorPrefix = "خطأ إدخال/إخراج أثناء قراءة ترويسة ISO",
     isoInspectFailedError = "فشل فحص ملف ISO المحدد.",
     buildHeadline = "مسار بناء APK",
+    backendConnectedBadge = "خادم بناء Gradle البعيد · GitHub Actions",
+    backendMissingTokenBadge = "يتطلب رمز GitHub من الإعدادات",
     noGameTitle = "لم يتم تحديد اسم لعبة",
     abisPrefix = "المعماريات",
+    signingModePrefix = "التوقيع",
     stagePassed = "نجحت",
     stageFailed = "فشلت",
     stageTitle = { id, fallback ->
         when (id) {
-            BuildStageId.VALIDATE_ISO_HEADER -> "فحص ملف قرص PS2 ISO-9660"
-            BuildStageId.VALIDATE_PACKAGE_CONFIG -> "التحقق من بيانات اللعبة والحزمة"
-            BuildStageId.GENERATE_MANIFEST_AND_RESOURCES -> "تجهيز ملف Manifest وموارد الأيقونات"
-            BuildStageId.VERIFY_NATIVE_ENGINE_LIBS -> "التحقق من نواة المحاكي الأصلية (.so)"
-            BuildStageId.ASSEMBLE_AND_SIGN_APK -> "تجميع الموارد وتغليف وتوقيع APK"
-        }
+            BuildStageId.PREPARING_ISO -> "01. تجهيز وفحص ملف ISO"
+            BuildStageId.PREPARING_BUILD_INPUTS -> "02. تجهيز مدخلات البناء"
+            BuildStageId.COMPILING_RESOURCES -> "03. ترجمة الموارد (AAPT2)"
+            BuildStageId.COMPILING_DEX -> "04. ترجمة شيفرة DEX / Kotlin"
+            BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> "05. دمج مكتبات Play! الأصلية (.so)"
+            BuildStageId.ASSEMBLING_APK -> "06. تجميع حزمة APK عبر Gradle"
+            BuildStageId.ALIGNING_APK -> "07. محاذاة APK (zipalign)"
+            BuildStageId.SIGNING_APK -> "08. توقيع APK (apksigner)"
+            BuildStageId.DOWNLOADING_APK -> "09. تنزيل APK الموقّع"
+            BuildStageId.VERIFYING_APK -> "10. التحقق النهائي من APK"
+        }.ifEmpty { fallback }
     },
     stageDescription = { id, fallback ->
         when (id) {
-            BuildStageId.VALIDATE_ISO_HEADER -> "التحقق من القطاع 16 (CD001) ومدخل BOOT2 في SYSTEM.CNF وصلاحية القراءة."
-            BuildStageId.VALIDATE_PACKAGE_CONFIG -> "فحص اسم اللعبة ومعرّف الحزمة applicationId والمعماريات المستهدفة."
-            BuildStageId.GENERATE_MANIFEST_AND_RESOURCES -> "توليد AndroidManifest.xml المستقل وإدخالات أيقونات mipmap."
-            BuildStageId.VERIFY_NATIVE_ENGINE_LIBS -> "فحص مكتبات jniLibs/arm64-v8a و jniLibs/armeabi-v7a المشتركة."
-            BuildStageId.ASSEMBLE_AND_SIGN_APK -> "استدعاء أدوات AAPT2 و D8 و zipalign وتوقيع APK v2/v3."
-        }
+            BuildStageId.PREPARING_ISO -> "التحقق من القطاع 16 (CD001) ومدخل BOOT2 في SYSTEM.CNF وصلاحية القراءة."
+            BuildStageId.PREPARING_BUILD_INPUTS -> "فحص اسم اللعبة ومعرّف الحزمة applicationId والمعماريات وخيارات التوقيع."
+            BuildStageId.COMPILING_RESOURCES -> "فحص أدوات Android SDK / AAPT2 وترجمة ملفات XML والموارد."
+            BuildStageId.COMPILING_DEX -> "ترجمة Kotlin/Java وجسر Play! JNI إلى شيفرة DEX عبر D8."
+            BuildStageId.INTEGRATING_NATIVE_LIBRARIES -> "بناء ودمج مكتبة libPlay.so للمعماريات المحددة ARM64/ARM32."
+            BuildStageId.ASSEMBLING_APK -> "تنفيذ مهام Gradle لإنتاج حزمة APK النهائية."
+            BuildStageId.ALIGNING_APK -> "تشغيل أداة zipalign (-p -f 4) والتحقق من محاذاة 4 بايت."
+            BuildStageId.SIGNING_APK -> "توقيع الحزمة بأداة apksigner (v1/v2/v3) دون كشف بيانات المفاتيح."
+            BuildStageId.DOWNLOADING_APK -> "تنزيل ملف APK الموقّع من GitHub Actions إلى مساحة تخزين الجهاز."
+            BuildStageId.VERIFYING_APK -> "فحص الحجم الفعلي وملفات DEX و ARSC و ELF في libPlay.so والتوقيع."
+        }.ifEmpty { fallback }
     },
     buildHaltedPrefix = "توقف البناء عند",
+    errorCodePrefix = "رمز الخطأ",
     nextStepPrefix = "الخطوة التالية",
-    runBuildBtn = "بدء التحقق والبناء",
+    apkVerifiedTitle = "تم بناء وتوقيع APK والتحقق منه بنجاح",
+    outputApkPathLabel = "مسار ملف APK",
+    apkSizeLabel = "الحجم الفعلي",
+    verifiedAbisLabel = "المعماريات المتحققة",
+    certSha256Label = "بصمة الشهادة SHA-256",
+    remoteRunUrlLabel = "رابط التشغيل على GitHub Actions",
+    standaloneLimitationTitle = "ملاحظة حول ملف ISO",
+    runBuildBtn = "بناء وتوقيع APK",
+    buildingBtn = "جارٍ بناء APK...",
     resetBtn = "إعادة ضبط",
+    openBackendSettingsBtn = "إعداد خادم البناء البعيد",
     launchIsoReadyBtn = "تشغيل ملف ISO عبر نواة Play!",
     launchIsoMissingLibBtn = "يتطلب التشغيل توفر مكتبة libPlay.so مترجمة",
     engineHeadline = "محرك Play! وجسر NDK",
@@ -282,21 +376,37 @@ private val ArabicStrings = AppStrings(
     abiUnsupportedLabel = "غير مدعوم",
     rescanLibBtn = "إعادة فحص libPlay.so",
     moduleDescriptions = mapOf(
-        ":app" to "واجهة Jetpack Compose ومنتقي SAF لملفات ISO/الأيقونات وشاشة الإعدادات مع DataStore و PlayGameActivity ووحدة التحكم اللمسية.",
+        ":app" to "واجهة Jetpack Compose ومنتقي SAF وخادم GitHub Actions البعيد والإعدادات و PlayGameActivity ووحدة التحكم اللمسية.",
         ":emulator-api" to "عقد Ps2EmulatorEngine المستقل وتقارير فحص المعماريات وفاحص ترويسة ISO-9660/SYSTEM.CNF.",
         ":emulator-ndk-bridge" to "فئات Play! JNI الرسمية وملف GameConfig.xml وبناء CMakeLists.txt الرسمي لإنتاج libPlay.so.",
-        ":apk-packager" to "مولّد AndroidManifest.xml ومسار التحقق الأمين من مراحل تغليف APK."
+        ":apk-packager" to "مسار بناء APK من 10 مراحل وفاحص ApkArchiveVerifier (ZIP/DEX/ARSC/ELF/التوقيع) ومولّد Manifest."
     ),
     defaultGameTitle = "لعبة PlayStation 2",
     missingIsoUriError = "لم يتم تمرير رابط ISO إلى PlayGameActivity.",
     bootIsoFailedError = "فشل إقلاع ملف ISO عبر محرك Play!.",
     backBtn = "رجوع",
     settingsHeadline = "الإعدادات",
-    settingsSubtitle = "تخصيص اللغة والمظهر ومعلومات النظام وحالة محرك Play!.",
+    settingsSubtitle = "إعداد خادم بناء Gradle البعيد واللغة والمظهر ومعلومات محرك Play!.",
+    backendSectionTitle = "خادم بناء Gradle البعيد (GitHub Actions)",
+    backendSectionDesc = "يشغّل مسار Gradle + Android SDK 35 + NDK 25.2 + AAPT2/D8/zipalign/apksigner الحقيقي وينزّل ملف APK بعد التحقق منه.",
+    remoteOwnerLabel = "مالك المستودع",
+    remoteRepoLabel = "اسم المستودع",
+    remoteBranchLabel = "الفرع (Branch)",
+    signingModeLabel = "وضع توقيع APK",
+    signingModeReleaseTitle = "مفتاح إصدار مؤقت (v1/v2/v3)",
+    signingModeReleaseDesc = "ينشئ مفتاح PKCS#12 مؤقتًا لكل بناء ثم يحذفه مباشرة بعد apksigner.",
+    signingModeDebugTitle = "مفتاح تجريبي (Debug CI)",
+    signingModeDebugDesc = "توقيع تجريبي سريع لاختبار التثبيت الجانبي.",
+    githubTokenLabel = "رمز GitHub (صلاحية Actions قراءة وكتابة)",
+    githubTokenPlaceholder = "github_pat_... أو ghp_...",
+    saveBackendBtn = "حفظ إعدادات الخادم",
+    clearTokenBtn = "مسح الرمز",
+    testConnectionBtn = "اختبار الاتصال",
+    testingConnectionBtn = "جارٍ الاختبار...",
     languageSectionTitle = "اللغة واتجاه الواجهة",
     languageSectionDesc = "يُحفظ الاختيار تلقائياً بعد إعادة تشغيل التطبيق. العربية تفعّل اتجاه العرض من اليمين إلى اليسار (RTL).",
     languageEnglish = "English",
-    languageEnglishDesc = "واجهة إنجليزية من اليسار إلى اليمين (LTR)",
+    languageEnglishDesc = "واجهة إنجليزية من اليسار إلى اليسار (LTR)",
     languageArabic = "العربية",
     languageArabicDesc = "واجهة عربية كاملة من اليمين إلى اليسار (RTL)",
     appearanceSectionTitle = "المظهر",
@@ -308,7 +418,7 @@ private val ArabicStrings = AppStrings(
     themeSystemTitle = "افتراضي النظام (System Default)",
     themeSystemDesc = "اتباع سمة أندرويد التلقائية (فاتح / داكن)",
     aboutSectionTitle = "حول التطبيق",
-    aboutAppSummary = "أداة أندرويد لفحص أقراص PS2 وتجهيز حزم APK حول محاكي Play! مفتوح المصدر المعتمد على HLE BIOS مدمج.",
+    aboutAppSummary = "أداة أندرويد لفحص أقراص PS2 وبناء وتوقيع حزم APK حول محاكي Play! مفتوح المصدر المعتمد على HLE BIOS مدمج.",
     versionLabel = "إصدار التطبيق",
     appIdLabel = "معرّف الحزمة",
     engineCoreLabel = "نواة المحاكاة",

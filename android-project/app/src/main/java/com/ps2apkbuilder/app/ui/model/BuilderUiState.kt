@@ -20,7 +20,10 @@ data class BuilderUiState(
     val targetAbis: Set<EmulatorAbi> = setOf(EmulatorAbi.ARM64_V8A, EmulatorAbi.ARMEABI_V7A),
     val engineStatus: EngineStatus? = null,
     val buildStages: List<BuildStageProgress> = emptyList(),
-    val buildOutcome: ApkBuildOutcome = ApkBuildOutcome.Idle
+    val buildOutcome: ApkBuildOutcome = ApkBuildOutcome.Idle,
+    val isTestingBackend: Boolean = false,
+    val backendConnectionMessage: String? = null,
+    val backendConnectionIsError: Boolean = false
 ) {
     val canStartBuild: Boolean
         get() = selectedIsoUri != null &&
